@@ -48,3 +48,31 @@ export effect function call(request: Call) {
   if (result === null) throw new InvalidCall({ reason: "Intrinsic gas exceeds limit" })
   return result
 }
+
+// Low-level entry point for callers providing accounts, block context and
+// transaction-local state. The caller owns fee settlement and state commits.
+export { World, prepare }
+export type Message = {
+  to: Address.AddressType
+  value: bigint
+  data: Uint8Array
+  gas: number
+  create?: boolean
+}
+export service State: World {
+  static readonly key = "guillotine-vibelang/State"
+}
+
+export effect function executeMessage(message: Message) {
+  const world = try State
+  if (!Number.isSafeInteger(message.gas) || message.gas < 0) {
+    throw new InvalidCall({ reason: "Invalid execution gas" })
+  }
+  if (message.to.length !== 20 || message.value < 0n || message.value >= (1n << 256n)) {
+    throw new InvalidCall({ reason: "Invalid recipient or value" })
+  }
+  return try Effect.try({
+    try: () => execute(world, big(message.to), message.value, message.data, message.gas, message.create ?? false) as Result,
+    catch: (cause) => new InvalidCall({ reason: String(cause) }),
+  })
+}

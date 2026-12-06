@@ -82,7 +82,8 @@ export function validJump(code,dest) {
 export const names=['','PUSH_ADD','PUSH_SUB','PUSH_MUL','PUSH_AND','PUSH_OR','PUSH_SHL','PUSH_SHR',
   'PUSH_MSTORE','PUSH_MLOAD','PUSH_JUMP','PUSH_JUMPI','SWAP1_POP','DUP_ADD_MLOAD',
   'DUP1_SWAP2_MUL','DUP1_SWAP2_ADD','MLOAD_PUSH_SAR','ISZERO_PUSH_JUMPI','LT_PUSH_JUMPI',
-  'GT_PUSH_JUMPI','EQ_PUSH_JUMPI','AND_MASK160','POP_RUN','PUSH_SWAP1_DIV']
+  'GT_PUSH_JUMPI','EQ_PUSH_JUMPI','AND_MASK160','POP_RUN','PUSH_SWAP1_DIV',
+  'DUP_DUP_LT_JUMPI','DUP_DUP_GT_JUMPI','DUP_DUP_EQ_JUMPI']
 const pair={1:1,3:2,2:3,22:4,23:5,27:6,28:7,82:8,81:9,86:10,87:11}
 const guard={21:17,16:18,17:19,20:20}
 function fusion(c,p) {
@@ -95,6 +96,10 @@ function fusion(c,p) {
     }
     if(b===144&&c[q+1]===4) return 23
     return pair[b]||0
+  }
+  if(op>=128&&op<=143&&b>=128&&b<=143&&c[p+3]>=95&&c[p+3]<=127&&c[next(c,p+3)]===87) {
+    const cmp=c[p+2]
+    if(cmp===16||cmp===17||cmp===20) return guard[cmp]+6
   }
   if(op===144&&b===80) return 12
   if(op>=128&&op<=143&&b===1&&c[q+1]===81) return 13
@@ -114,7 +119,7 @@ export function compile(c,start,h,fuse=true) {
   let pc=start,height=0,min=0,max=0,gas=0
   while(pc<c.length) {
     const p=pc, f=fuse?fusion(c,p):0
-    let count=f===0?1:f>=13&&f<=20||f===23?3:2
+    let count=f===0?1:f>=24?5:f>=13&&f<=20||f===23?3:2
     if(f===22) while(c[p+count]===80) count++
     let op
     for(let i=0;i<count;i++) {
@@ -126,7 +131,15 @@ export function compile(c,start,h,fuse=true) {
       gas+=cost[op]
       pc=next(c,pc)
     }
-    items.push(c[p],p,pc,f)
+    // Resolve static branches and immediate shifts once per block. An
+    // invalid target is exceptional only when the branch is taken.
+    let operand=0
+    if(f===10||f===11||f>=16&&f<=20||f>=24) {
+      const push=p+(f>=24?3:f>=16?1:0)
+      for(let i=push+1;i<pc-1;i++) operand=Math.min(0x7fffffff,operand*256+c[i])
+      if(f!==16&&!validJump(c,operand)) operand=-1
+    }
+    items.push(c[p],operand,pc,f)
     if(!op||op===85||op===86||op===87||op===90||op>=240||c[pc]===91||pc-start>=512) break
   }
   items[0]=min

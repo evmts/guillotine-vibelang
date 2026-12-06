@@ -18,8 +18,19 @@ export function index(s,i) {
   return (s[i+1]|s[i+2]|s[i+3]|s[i+4]|s[i+5]|s[i+6]|s[i+7])?Infinity:s[i]
 }
 export function load(s,i,b,p,n=32) {
-  small(s,i,0)
-  for(let j=0;j<n;j++) s[i+(j>>2)]|=b[p+n-j-1]<<((j&3)*8)
+  let end=p+n
+  const stop=i+8
+  // Bitwise conversion makes reads beyond code or calldata zero, including
+  // PUSH immediates truncated by the end of code.
+  for(;n>=4;n-=4,end-=4) {
+    s[i++]=(b[end-4]<<24)|(b[end-3]<<16)|(b[end-2]<<8)|b[end-1]
+  }
+  if(n>0) {
+    let x=0
+    for(let j=0;j<n;j++) x=(x<<8)|b[p+j]
+    s[i++]=x
+  }
+  while(i<stop) s[i++]=0
 }
 export function store(s,i,b,p) {
   for(let j=0;j<8;j++) {
@@ -54,22 +65,28 @@ export function add(s,a,b,sub=false) {
     s[b+7]=s[a+7]+s[b+7]+(n>0xffffffff)
   }
 }
-// Base 2^16 columns keep the largest intermediate exactly representable.
-const product=new Uint32Array(16)
+// Math.imul gives the low 32 bits exactly. Subtracting them from the
+// double product leaves a multiple of 2^32 within two binary64 rounding
+// errors (<4096), so rounding the quotient recovers the exact upper limb.
+// At most eight limbs enter either sum, well below the 53-bit limit.
+const product=new Uint32Array(8)
 export function mul(s,a,b) {
   if(index(s,a)<=65535 && index(s,b)<=65535) {
     s[b]*=s[a]
     return
   }
   let carry=0
-  for(let k=0;k<16;k++) {
-    let v=carry
-    for(let j=0;j<=k;j++) v+=((s[a+(j>>1)]>>>((j&1)*16))&65535)*
-      ((s[b+((k-j)>>1)]>>>(((k-j)&1)*16))&65535)
-    product[k]=v&65535
-    carry=Math.floor(v/65536)
+  for(let k=0;k<8;k++) {
+    let low=carry,high=0
+    for(let j=0;j<=k;j++) {
+      const x=s[a+j],y=s[b+k-j],l=Math.imul(x,y)>>>0
+      low+=l
+      high+=Math.round((x*y-l)/4294967296)
+    }
+    product[k]=low
+    carry=high+Math.floor(low/4294967296)
   }
-  for(let j=0;j<8;j++) s[b+j]=product[2*j]|product[2*j+1]<<16
+  for(let k=0;k<8;k++) s[b+k]=product[k]
 }
 export function compare(s,a,b,op) {
   let j=7

@@ -1,0 +1,125 @@
+import { index, small, mul } from './word.js'
+
+// Base 2^16 keeps each quotient estimate and the full 512-bit product's
+// column sums exact in doubles. Kernels are synchronous and never call out,
+// so each worker can reuse its scratch space across all stack frames.
+const B=65536
+const u=new Uint32Array(34),v=new Uint32Array(16),q=new Uint32Array(16)
+const x=new Uint32Array(16),y=new Uint32Array(16)
+function digits(d,s,i,negative=false) {
+  let carry=+negative
+  for(let j=0;j<8;j++) {
+    const a=negative?((~s[i+j])>>>0)+carry:s[i+j]
+    d[2*j]=a&65535
+    d[2*j+1]=a>>>16
+    carry=+(a>0xffffffff)
+  }
+}
+function pack(s,k,d,negative=false) {
+  let carry=+negative
+  for(let j=0;j<8;j++) {
+    const word=d[2*j]|(d[2*j+1]<<16)
+    const a=negative?((~word)>>>0)+carry:word
+    s[k+j]=a
+    carry=+(a>0xffffffff)
+  }
+}
+function normalize(d,n,factor) {
+  let carry=0
+  for(let j=0;j<n;j++) {
+    const a=d[j]*factor+carry
+    d[j]=a&65535
+    carry=a>>>16
+  }
+  return carry
+}
+// Knuth D. The leading normalized divisor digit is at least B/2, so
+// the high two dividend digits overestimate each quotient digit by at most 2.
+function reduce(s,k,width,quotient,neg) {
+  let n=16,m=width
+  while(n&&!v[n-1]) n--
+  while(m&&!u[m-1]) m--
+  if(!n||!m) { small(s,k,0); return }
+  if(m<n) {
+    if(quotient) small(s,k,0)
+    else pack(s,k,u,neg)
+    return
+  }
+  if(quotient) q.fill(0)
+  const shift=Math.clz32(v[n-1])-16
+  normalize(v,n,1<<shift)
+  u[m]=normalize(u,m,1<<shift)
+  for(let j=m-n;j>=0;j--) {
+    const high=u[j+n]*B+u[j+n-1]
+    let t=Math.min(B-1,Math.floor(high/v[n-1]))
+    if(n>1) {
+      while(t*v[n-2]>(high-t*v[n-1])*B+u[j+n-2]) t--
+    }
+    let borrow=0
+    for(let i=0;i<n;i++) {
+      const z=u[j+i]-t*v[i]-borrow
+      u[j+i]=z&65535
+      borrow=-Math.floor(z/B)
+    }
+    if(u[j+n]<borrow) {
+      t--
+      let carry=0
+      for(let i=0;i<n;i++) {
+        const z=u[j+i]+v[i]+carry
+        u[j+i]=z&65535
+        carry=z>>>16
+      }
+    }
+    u[j+n]=0
+    if(quotient) q[j]=t
+  }
+  if(!quotient&&shift) {
+    for(let i=0;i<n;i++) u[i]=((u[i]>>>shift)|(u[i+1]<<(16-shift)))&65535
+  }
+  pack(s,k,quotient?q:u,neg)
+}
+export function divide(s,a,b,op) {
+  const top=index(s,a),divisor=index(s,b)
+  if(!divisor||!top) { small(s,b,0); return }
+  if(top!==Infinity&&divisor!==Infinity) {
+    small(s,b,op<6?Math.floor(top/divisor):top%divisor)
+    return
+  }
+  const negA=!!(op&1&&s[a+7]>>>31),negB=!!(op&1&&s[b+7]>>>31)
+  digits(u,s,a,negA)
+  digits(v,s,b,negB)
+  reduce(s,b,16,op<6,op<6?negA!==negB:negA)
+}
+export function modular(s,a,b,k,op) {
+  digits(v,s,k)
+  digits(x,s,a)
+  digits(y,s,b)
+  let carry=0
+  if(op===8) {
+    for(let j=0;j<16;j++) {
+      const z=x[j]+y[j]+carry
+      u[j]=z&65535
+      carry=z>>>16
+    }
+    u[16]=carry
+    reduce(s,k,17,false,false)
+  } else {
+    for(let j=0;j<32;j++) {
+      let z=carry
+      for(let i=Math.max(0,j-15);i<=Math.min(j,15);i++) z+=x[i]*y[j-i]
+      u[j]=z&65535
+      carry=Math.floor(z/B)
+    }
+    reduce(s,k,32,false,false)
+  }
+}
+const powers=new Uint32Array(16)
+export function exponent(s,a,b,bits) {
+  small(powers,0,1)
+  for(let j=0;j<8;j++) powers[8+j]=s[a+j]
+  for(let i=0;i<bits;i++) {
+    if(s[b+(i>>5)]&(1<<(i&31))) mul(powers,8,0)
+    if(i+1<bits) mul(powers,8,8)
+  }
+  for(let j=0;j<8;j++) s[b+j]=powers[j]
+}

@@ -92,3 +92,13 @@ test('an exceptional scheduled block still reports the exact raw step count', t 
   assert.equal(profile.gas_used, 121000)
   assert.deepEqual(profile.top_opcodes, [['POP', 1]])
 })
+
+test('a cold loop accounts for both lazy and compiled jump proofs', t => {
+  const {run} = fixture(t, '0x60045b60019003806002575000')
+  const p = JSON.parse(run('--mode', 'cold', '--trace-profile', '-'))
+  assert.equal(p.success, true)
+  assert.equal(p.jumpdest_proofs, 2)
+  assert.equal(p.blocks_compiled, 1)
+  assert(p.tier0_ops > 0 && p.tier1_ops > 0)
+  assert(p.total_dispatches < p.total_evm_ops)
+})

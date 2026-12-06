@@ -12,3 +12,20 @@ test('compiled Vibe service runs the interpreter and reports invalid calls',()=>
   assert.equal(big(result.out),42n)
   assert.equal(Effect.runSync(Effect.flip(run(20000)))._tag,'InvalidCall')
 })
+
+test('state service exposes frame output and journals value transfers',async()=>{
+  const { State, World, executeMessage }=await import('../dist/index.js')
+  for(const revert of [false,true]) {
+    const w=new World(14)
+    w.origin=1000n
+    const sender=w.account(w.origin),target=w.account(2000n)
+    sender.balance=123n
+    target.code=decode('345f555f5f'+(revert?'fd':'f3'))
+    const message={to:bytes(target.addr,20),value:3n,gas:50000,data:EMPTY}
+    const result=Effect.runSync(Effect.provideService(executeMessage(message),State,w))
+    assert.equal(result.ok,!revert)
+    assert.equal(sender.balance,revert?123n:120n)
+    assert.equal(target.balance,revert?0n:3n)
+    assert.equal(target.storage.get(0n),revert?undefined:3n)
+  }
+})

@@ -1,3 +1,4 @@
+import { divide, modular, exponent } from './arithmetic.js'
 import { bytes, big, hash, EMPTY } from './bytes.js'
 import { createAddress, concat } from './trie.js'
 import { delegation } from './world.js'
@@ -14,8 +15,8 @@ function warm(w,a) {
   w.set(a,'warm',true)
   return 2600
 }
-function storage(w,a,k,v,op) {
-  const t=w.slots,i=t.find(a,k),h=w.fork
+function storage(w,i,v,op) {
+  const t=w.slots,h=w.fork
   if(op===92) return t.transient[i]
   if(op===93) { w.set(t.transient,i,v); return 0 }
   const cold=h>=8&&!t.warm[i]
@@ -170,14 +171,14 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
   }
   let pc=0,sp=0,ip=0,block=null,entry=true
   while(pc<code.length) {
-    let op=code[pc],p=pc,f=0
+    let op=code[pc],p=pc,f=0,operand=0
     if(entry&&w.tier!=='0') {
       block=plan.blocks[pc]
       if(!block&&(w.tier==='1'||(plan.visits[pc]=(plan.visits[pc]||0)+1)>=3)) {
         // @trace const t0=performance.now()
         block=plan.blocks[pc]=compile(code,pc,h,fuse)
         // @trace trace.compileNs+=Math.round((performance.now()-t0)*1e6)
-        // @trace trace.blocks++
+        // @trace trace.compiled(names[block[block.length-1]])
         // @trace trace.promotions++
       }
       if(block) {
@@ -187,6 +188,7 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
     }
     if(block) {
       op=block[ip]
+      operand=block[ip+1]
       pc=block[ip+2]
       f=block[ip+3]
       ip+=4
@@ -202,6 +204,23 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
     if(entry) block=null
     let a=(sp-1)*8,b=a-8
     if(f) {
+      if(f===10||f===11) {
+        if(f===10||index(s,a)) {
+          if(operand<0) return FAIL
+          pc=operand
+        }
+        if(f===11) sp--
+        continue
+      }
+      if(f>=24) {
+        const left=a-8*(op-128),dup=code[p+1]
+        const right=dup===128?left:a-8*(dup-129)
+        if(compare(s,right,left,code[p+2])) {
+          if(operand<0) return FAIL
+          pc=operand
+        }
+        continue
+      }
       if(f===12) { s.copyWithin(b,a,a+8); sp--; continue }
       if(f===21) { s[a+5]=s[a+6]=s[a+7]=0; continue }
       if(f===22) { sp-=pc-p; continue }
@@ -216,23 +235,28 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
       } else if(f===16) {
         const pos=index(s,a)
         expand(pos,32)
-        load(s,a,mem,pos)
-        load(s,a+8,code,p+2,code[p+1]-95)
-        shift(s,a,index(s,a+8),29)
+        if(operand>=192) {
+          load(s,a,mem,pos,8)
+          s.fill(s[a+1]>>31,a+2,a+8)
+          shift(s,a,operand-192,29)
+        } else {
+          load(s,a,mem,pos)
+          shift(s,a,operand,29)
+        }
         continue
       } else if(f>=17&&f<=20) {
         const take=f===17?!index(s,a):compare(s,a,b,op)
         sp-=f===17?1:2
         if(take) {
-          load(s,a,code,p+2,code[p+1]-95)
-          pc=jump(index(s,a))
+          if(operand<0) return FAIL
+          pc=operand
         }
         continue
       } else {
         load(s,a+8,code,p+1,op-95)
         if(f===23) {
-          const divisor=read(s,a+8)
-          write(s,a,divisor?read(s,a)/divisor:0n)
+          divide(s,a,a+8,4)
+          s.copyWithin(a,a+8,a+16)
           continue
         }
         op=code[pc-1]
@@ -266,32 +290,24 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
       case 1: add(s,a,b); break
       case 2: mul(s,a,b); break
       case 3: add(s,a,b,true); break
-      case 4: case 5: case 6: case 7: {
-        let x=read(s,a),y=read(s,b)
-        if(op&1) { x=BigInt.asIntN(256,x); y=BigInt.asIntN(256,y) }
-        write(s,b,!y?0n:op<6?x/y:x%y)
-        break
-      }
-      case 8: case 9: {
-        const n=read(s,b-8),x=read(s,a),y=read(s,b)
-        write(s,b-8,n?(op===8?x+y:x*y)%n:0n)
-        break
-      }
+      case 4:case 5:case 6:case 7: divide(s,a,b,op); break
+      case 8:case 9: modular(s,a,b,b-8,op); break
       case 10: {
-        let x=read(s,a),y=read(s,b),r=1n
-        gas-=(h>=3?50:10)*(y?Math.ceil(y.toString(16).length/2):0)
+        let j=7
+        while(j&&!s[b+j]) j--
+        const bits=(j+1)*32-Math.clz32(s[b+j])
+        gas-=(h>=3?50:10)*Math.ceil(bits/8)
         if(gas<0) return FAIL
-        while(y) {
-          if(y&1n) r=BigInt.asUintN(256,r*x)
-          x=BigInt.asUintN(256,x*x)
-          y>>=1n
-        }
-        write(s,b,r)
+        exponent(s,a,b,bits)
         break
       }
       case 11: {
         const n=index(s,a)
-        if(n<31) write(s,b,BigInt.asIntN((n+1)*8,read(s,b)))
+        if(n<31) {
+          const k=b+(n>>2),shift=24-8*(n&3)
+          s[k]=(s[k]<<shift)>>shift
+          for(let j=k+1;j<b+8;j++) s[j]=s[k]>>31
+        }
         break
       }
       case 16:case 17:case 18:case 19:case 20: small(s,b,+compare(s,a,b,op)); break
@@ -386,14 +402,14 @@ function* run(w,self,caller,value,input,gas,code,depth,ro) {
         break
       }
       case 84:case 85:case 92:case 93: {
-        const k=read(s,a)
+        const k=w.slots.find(self,read(s,a))
         if(op&1) {
           if(ro||op===85&&h>=7&&gas<=2300) return FAIL
-          gas-=storage(w,self,k,read(s,b),op)
+          gas-=storage(w,k,read(s,b),op)
         } else if(op===84) {
-          gas-=storage(w,self,k,0n,op)
-          write(s,a,w.slots.current[w.slots.find(self,k)])
-        } else write(s,a,storage(w,self,k,0n,op))
+          gas-=storage(w,k,0n,op)
+          write(s,a,w.slots.current[k])
+        } else write(s,a,storage(w,k,0n,op))
         break
       }
       case 86:case 87: if(op===86||index(s,b)) pc=jump(index(s,a)); break

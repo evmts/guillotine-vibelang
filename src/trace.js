@@ -108,6 +108,13 @@ export class Trace {
     if (fusion) this.fusions.set(fusion, (this.fusions.get(fusion) ?? 0) + 1)
   }
 
+  compiled(lastFusion) {
+    this.blocks++
+    // A fused static branch terminates a block. Its destination was
+    // validated by compile(), even if the condition was false at runtime.
+    if (lastFusion.endsWith('JUMP') || lastFusion.endsWith('JUMPI')) this.proofs++
+  }
+
   // A de-fused pass supplies logical steps even on an exceptional block exit.
   // The scheduled replay independently counts dispatches and compilation.
   profile(raw) {

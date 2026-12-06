@@ -9,8 +9,55 @@ This project is primarily an experimental cross-language testbed to help improve
 Run from the repository root with the fleet's Cloudflare runner and cached toolchain.
 
 ```sh
-./scripts/cf_run.sh 'vibelang --noEmit && vibelang && node --test test/*.test.js && bun test'
+./scripts/cf_run.sh 'bun run check && bun run test'
 NEED_EEST=1 ./scripts/cf_run.sh './guillotine-vibelang-eest --tier all --expect 66652'
 ```
 
 The worker pool checks signed transactions, exception categories, post-state trie roots and log hashes. Use `--tier adaptive`, `--tier 0` or `--tier 1` to isolate one execution path. For a subset, replace the full count assertion with `--filter <substring>`.
+
+## Using the interpreter
+
+`src/index.vibe` compiles to ESM with typed Effect services and declarations. `call` executes an isolated zero-value call including intrinsic gas. `executeMessage` accepts an execution gas budget after intrinsic charges and uses a caller-provided `State`. Create one `World` per transaction. Its accounts, undo records, warm accesses, transient slots, refund and logs belong to that transaction. The transaction runner in `src/transaction.js` shows fee settlement and authorization processing.
+
+```js
+import * as Effect from 'effect/Effect'
+import { call, Chain } from './dist/index.js'
+
+const result = Effect.runSync(Effect.provideService(call({
+  from: new Uint8Array(20),
+  to: Uint8Array.from([...new Uint8Array(18), 1, 1]),
+  code: Uint8Array.of(0x60, 42, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3),
+  data: new Uint8Array(),
+  gas: 50000,
+}), Chain, {fork: 14, tier: 'adaptive'}))
+// result.ok is true and result.out holds the 32-byte encoding of 42.
+```
+
+Fork IDs are chronological from Frontier (0) to Osaka (14), as enumerated in `src/eest.js`. The public service uses `voltaire-effect` address brands at compile time. The cached version targets Effect 3 at runtime, so the service uses Effect 4 directly and imports pure TypeScript crypto from `@tevm/voltaire`. KZG verification uses BLS12-381 field operations, MSM and a shared pairing. The VM never calls the package's Wasm KZG backend.
+
+## Execution and tracing
+
+Tier 0 executes raw bytecode and checks jump destinations locally. Adaptive execution compiles a block on its third entry. Tier 1 uses a dense `Int32Array` schedule with batched gas and stack checks, resolved static branches and fused instructions. Warm samples reuse schedules for immutable bytecode within a fork and fusion policy. The interpreter drives nested frames without host recursion.
+
+Each frame has a reusable 1,024-word stack of eight 32-bit limbs per word and a growing byte array for memory. Arithmetic, comparisons, shifts, stack shuffles and word loads/stores use reusable buffers. State and host boundaries still use bigint values, and calls, logs, memory growth, hashing and precompiles can allocate.
+
+```sh
+NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/workloads/factorial.json --mode warm'
+NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/workloads/factorial.json --trace -'
+NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/workloads/factorial.json --mode cold --trace-profile -'
+NEED_BENCH=1 ./scripts/cf_run.sh 'node scripts/compare.js'
+```
+
+Both trace flags accept a file path or `-` for stdout. `--trace` runs once and emits pre-op EIP-3155 NDJSON followed by a summary. Gas cost reports the static charge, with zero for fully dynamic costs. `--trace-profile` measures an ordinary execution and independently replays scheduled dispatches and unfused logical opcodes. Trace sites are comments in the timed interpreter. Only the trace CLI loads the instrumented copy.
+
+## Benchmark results
+
+Both runtimes matched Zig exactly in **90/90 comparisons** across 45 workloads in warm and cold modes. Bun 1.4.5 is the benchmark default. Set `GUILLOTINE_RUNTIME=node` to use Node 24.22.2. The table shows geometric means of per-workload median execution times in 4-vCPU Cloudflare Containers, with two warmups and three samples per workload.
+
+| Runtime | Warm | Cold |
+| --- | ---: | ---: |
+| Bun 1.4.5 | 1.258 ms | 1.557 ms |
+| Node 24.22.2 | 1.450 ms | 1.566 ms |
+| Zig Guillotine `cbf0abf` | 0.0307 ms | 0.0354 ms |
+
+Bun led on the warm suite. Cold results were within 1% of each other. Node was faster on several compute-heavy workloads, including `onchain_lm_v2`. Zig won all 45 workloads in both modes. See [BENCHMARKS.md](BENCHMARKS.md) for the measurements and reproduction commands.

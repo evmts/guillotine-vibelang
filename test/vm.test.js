@@ -89,3 +89,32 @@ test('GAS and settlement preserve a 63-bit balance across child calls',()=>{
     assert.equal(r.gas,limit-2630n)
   }
 })
+
+test('scheduled guards and signed loads agree with the raw interpreter',()=>{
+  const cases=[
+    '60026001818110600c575f005b600160005260206000f3',
+    '60026001808014600c575f005b600160005260206000f3',
+    '6002600181811160ff5700',
+    '6002600181811460ff5700',
+    '600260018191025f5260205ff3',
+    '600260018091015f5260205ff3',
+    '6005600290045f5260205ff3',
+  ]
+  for(const shift of ['00','3f','bf','c0','c1','e0','ff']) {
+    cases.push('7f80'+'ef'.repeat(31)+'5f525f5160'+shift+'1d5f5260205ff3')
+  }
+  for(const code of cases) {
+    const raw=run(code,'0'),scheduled=run(code,'1')
+    for(const key of ['gas','ok','out']) assert.deepEqual(scheduled[key],raw[key],code)
+  }
+})
+test('fork and fusion policy changes invalidate a warm schedule',()=>{
+  const code=decode('5f60010100'),cache=new Map()
+  for(const [fork,fusion,ok] of [[14,true,true],[10,true,false],[14,false,true]]) {
+    const w=new World(fork,'1',cache)
+    w.fusion=fusion
+    w.account(1024n).code=code
+    assert.equal(execute(w,1024n,0n,EMPTY,5000).ok,ok)
+    assert.equal(cache.get(code).fuse,fusion)
+  }
+})

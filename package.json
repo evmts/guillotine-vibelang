@@ -1,10 +1,26 @@
 {
-  "name":"guillotine-vibelang",
-  "version":"0.1.0",
-  "license":"MIT",
-  "type":"module",
-  "exports":"./dist/index.js",
-  "scripts":{"check":"vibelang --noEmit","build":"vibelang","test":"vibelang && node --test test/*.test.js"},
-  "dependencies":{"@tevm/voltaire":"0.6.1","effect":"4.2.0","voltaire-effect":"1.0.1","vibelang-runtime":"0.0.16"},
-  "devDependencies":{"vibelang":"0.0.16"}
+  "name": "guillotine-vibelang",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "check": "vibelang --noEmit",
+    "build": "vibelang",
+    "test": "vibelang && node --no-addons --import ./scripts/pure.js --test test/*.test.js && bun test"
+  },
+  "dependencies": {
+    "@tevm/voltaire": "0.6.1",
+    "effect": "4.2.0",
+    "voltaire-effect": "1.0.1",
+    "vibelang-runtime": "0.0.16"
+  },
+  "devDependencies": {
+    "vibelang": "0.0.16"
+  }
 }
