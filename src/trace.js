@@ -37,8 +37,8 @@ export async function instrument() {
 function word(stack, base) {
   let n = base + 7
   while (n > base && stack[n] === 0) n--
-  let value = '0x' + stack[n].toString(16)
-  while (n > base) value += stack[--n].toString(16).padStart(8, '0')
+  let value = '0x' + (stack[n] >>> 0).toString(16)
+  while (n > base) value += (stack[--n] >>> 0).toString(16).padStart(8, '0')
   return value
 }
 

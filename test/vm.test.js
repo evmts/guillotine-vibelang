@@ -38,13 +38,13 @@ for(const tier of ['adaptive','0','1']) {
     assert(r.gas>0)
     assert.equal(r.w.logs.length,0)
     assert.equal(r.t.storage.size,0)
-    assert.equal(r.w.slots.transient[1],0n)
-    assert.equal(r.w.slots.warm[1],false)
+    assert.equal(r.w.slots.transient(r.t,0n),0n)
+    assert.equal(r.w.slots.isWarm(r.w.slots.slot(r.t,0n)),false)
     const done=run(code+'f3',tier)
     assert.equal(done.ok,true)
     assert.equal(done.w.logs.length,1)
     assert.equal(done.t.storage.get(0n),1n)
-    assert.equal(done.w.slots.transient[1],2n)
+    assert.equal(done.w.slots.transient(done.t,0n),2n)
   })
 }
 test('lazy JUMPDEST proof agrees with forward decoding across nested PUSH bytes',()=>{

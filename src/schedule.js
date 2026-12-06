@@ -1,3 +1,5 @@
+import { load } from './word.js'
+
 // Undefined opcodes require an impossible stack height.
 export const need=new Int32Array(256).fill(1025), delta=new Int32Array(256)
 export const cost=new Int32Array(256), since=new Uint8Array(256)
@@ -79,71 +81,172 @@ export function validJump(code,dest) {
   while(p<dest) p=next(code,p)
   return p===dest
 }
-export const names=['','PUSH_ADD','PUSH_SUB','PUSH_MUL','PUSH_AND','PUSH_OR','PUSH_SHL','PUSH_SHR',
-  'PUSH_MSTORE','PUSH_MLOAD','PUSH_JUMP','PUSH_JUMPI','SWAP1_POP','DUP_ADD_MLOAD',
-  'DUP1_SWAP2_MUL','DUP1_SWAP2_ADD','MLOAD_PUSH_SAR','ISZERO_PUSH_JUMPI','LT_PUSH_JUMPI',
-  'GT_PUSH_JUMPI','EQ_PUSH_JUMPI','AND_MASK160','POP_RUN','PUSH_SWAP1_DIV',
-  'DUP_DUP_LT_JUMPI','DUP_DUP_GT_JUMPI','DUP_DUP_EQ_JUMPI']
-const pair={1:1,3:2,2:3,22:4,23:5,27:6,28:7,82:8,81:9,86:10,87:11}
-const guard={21:17,16:18,17:19,20:20}
-function fusion(c,p) {
-  const op=c[p],q=next(c,p),b=c[q]
-  if(op>=95&&op<=127) {
-    if(op===115&&b===22) {
-      let i=p+1
-      while(i<q&&c[i]===255) i++
-      if(i===q) return 21
-    }
-    if(b===144&&c[q+1]===4) return 23
-    return pair[b]||0
-  }
-  if(op>=128&&op<=143&&b>=128&&b<=143&&c[p+3]>=95&&c[p+3]<=127&&c[next(c,p+3)]===87) {
-    const cmp=c[p+2]
-    if(cmp===16||cmp===17||cmp===20) return guard[cmp]+6
-  }
-  if(op===144&&b===80) return 12
-  if(op>=128&&op<=143&&b===1&&c[q+1]===81) return 13
-  if(op===128&&b===145) return c[q+1]===2?14:c[q+1]===1?15:0
-  if(b>=95&&b<=127) {
-    const d=c[next(c,q)]
-    if(op===81&&d===29) return 16
-    if(d===87) return guard[op]||0
-  }
-  if(op===80&&b===80) return 22
-  return 0
+// Tier 1 handler numbers. Plain opcodes keep their byte value. vm.js spells
+// these as literals so both engines emit a dense jump table.
+export const PUSHS=256,PUSHC=257,NEXT=258,PUSH_JUMP=259,PUSH_JUMPI=260,ISZERO_PUSH_JUMPI=261,
+  LT_PUSH_JUMPI=262,GT_PUSH_JUMPI=263,EQ_PUSH_JUMPI=264,DUP_DUP_LT_JUMPI=265,DUP_DUP_GT_JUMPI=266,
+  DUP_DUP_EQ_JUMPI=267,PUSH_ADD=268,PUSH_SUB=269,PUSH_AND=270,AND_MASK160=271,PUSH_SHL=272,
+  PUSH_SHR=273,PUSH_MSTORE=274,PUSH_MLOAD=275,SWAP1_POP=276,POP_RUN=277,DUP_ADD_MLOAD=278,
+  DUP1_SWAP2_MUL=279,DUP1_SWAP2_ADD=280,MLOAD_PUSH_SAR=281,PUSH_SWAP1_DIV=282,
+  DUP1_PUSH_EQ_PUSH_JUMPI=283
+// Fusion names by handler number minus 256.
+export const names=['','','','PUSH_JUMP','PUSH_JUMPI','ISZERO_PUSH_JUMPI','LT_PUSH_JUMPI',
+  'GT_PUSH_JUMPI','EQ_PUSH_JUMPI','DUP_DUP_LT_JUMPI','DUP_DUP_GT_JUMPI','DUP_DUP_EQ_JUMPI',
+  'PUSH_ADD','PUSH_SUB','PUSH_AND','AND_MASK160','PUSH_SHL','PUSH_SHR','PUSH_MSTORE','PUSH_MLOAD',
+  'SWAP1_POP','POP_RUN','DUP_ADD_MLOAD','DUP1_SWAP2_MUL','DUP1_SWAP2_ADD','MLOAD_PUSH_SAR',
+  'PUSH_SWAP1_DIV','DUP1_PUSH_EQ_PUSH_JUMPI']
+
+// Per-code analysis shared by every frame that runs the code under one fork
+// and fusion policy. entry[pc] is the schedule offset of the block compiled
+// at pc, or minus the number of Tier 0 visits so far. T holds every compiled
+// block back to back: a four-int header (minimum stack limbs, maximum stack
+// limbs, static gas, unused) and then four ints per instruction (handler and
+// three operands). K holds wide PUSH constants as limbs.
+export function makePlan(code,h,fuse) {
+  const n=code.length
+  return {h,fuse,code,entry:new Int32Array(n+1),proved:new Uint8Array(n+1),
+    T:new Int32Array(512),tn:4,K:new Int32Array(64),kn:0,last:''}
 }
-// Static gas and stack checks cover every constituent opcode, including
-// transient growth inside fusions. Split at observers and control transfers.
-export function compile(c,start,h,fuse=true) {
-  const items=[0,0,0]
-  let pc=start,height=0,min=0,max=0,gas=0
-  while(pc<c.length) {
-    const p=pc, f=fuse?fusion(c,p):0
-    let count=f===0?1:f>=24?5:f>=13&&f<=20||f===23?3:2
-    if(f===22) while(c[p+count]===80) count++
-    let op
+const tmp=new Int32Array(8)
+function pool(plan) {
+  let K=plan.K
+  const k=plan.kn
+  if(k+8>K.length) {
+    K=new Int32Array(K.length*2)
+    K.set(plan.K)
+    plan.K=K
+  }
+  for(let j=0;j<8;j++) K[k+j]=tmp[j]
+  plan.kn=k+8
+  return k
+}
+// Decode the PUSH at p into tmp. True when the value fits one limb.
+function push(c,p) {
+  load(tmp,0,c,p+1,c[p]-95)
+  return (tmp[1]|tmp[2]|tmp[3]|tmp[4]|tmp[5]|tmp[6]|tmp[7])===0
+}
+// The static jump target pushed at p, or -1. An invalid target is
+// exceptional only when the branch is taken.
+function dest(c,p) {
+  return push(c,p)&&tmp[0]>=0&&tmp[0]<c.length&&validJump(c,tmp[0])?tmp[0]:-1
+}
+const isPush=op=>op>=95&&op<=127
+// Compile the block at start. Static gas and stack checks cover every
+// constituent opcode, including transient growth inside fusions. Blocks split
+// at gas observers and control transfers only.
+export function compile(plan,start) {
+  const c=plan.code,h=plan.h,fuse=plan.fuse,n=c.length
+  if(plan.tn+2400>plan.T.length) {
+    const next=new Int32Array(Math.max(plan.T.length*2,plan.tn+2400))
+    next.set(plan.T)
+    plan.T=next
+  }
+  const T=plan.T,ip=plan.tn
+  let t=ip+4,pc=start,height=0,min=0,max=0,gas=0,last=''
+  for(;;) {
+    if(pc>=n) {
+      T[t]=0
+      t+=4
+      break
+    }
+    const p=pc,op=c[p],q=next(c,p)
+    let hnd=op,x=q,y=0,z=0,count=1,emit=true
+    if(isPush(op)) {
+      const one=push(c,p),v=tmp[0],b=fuse?c[q]:-1
+      if(b===86) { hnd=PUSH_JUMP; x=dest(c,p); count=2 }
+      else if(b===87) { hnd=PUSH_JUMPI; x=dest(c,p); y=q+1; count=2 }
+      else if(one&&b===1) { hnd=PUSH_ADD; x=v; count=2 }
+      else if(one&&b===3) { hnd=PUSH_SUB; x=v; count=2 }
+      else if(b===22&&(tmp[0]&tmp[1]&tmp[2]&tmp[3]&tmp[4])===-1&&(tmp[5]|tmp[6]|tmp[7])===0) { hnd=AND_MASK160; count=2 }
+      else if(one&&b===22) { hnd=PUSH_AND; x=v; count=2 }
+      else if(one&&(b===27||b===28)) { hnd=b===27?PUSH_SHL:PUSH_SHR; x=v<0||v>256?256:v; count=2 }
+      else if(one&&v>=0&&v<0x7fff0000&&(b===82||b===81)) { hnd=b===82?PUSH_MSTORE:PUSH_MLOAD; x=v; count=2 }
+      else if(b===144&&c[q+1]===4) { hnd=PUSH_SWAP1_DIV; x=pool(plan); count=3 }
+      else if(one) { hnd=PUSHS; x=v }
+      else { hnd=PUSHC; x=pool(plan) }
+    } else if(op>=128&&op<=143) {
+      hnd=128
+      x=op-128
+      const b=fuse?c[q]:-1,d=c[p+2]
+      if(op===128&&b===145&&(d===2||d===1)) { hnd=d===2?DUP1_SWAP2_MUL:DUP1_SWAP2_ADD; count=3 }
+      else if(b===1&&d===81) { hnd=DUP_ADD_MLOAD; count=3 }
+      else if(b>=128&&b<=143&&(d===16||d===17||d===20)&&isPush(c[p+3])&&c[next(c,p+3)]===87) {
+        hnd=d===16?DUP_DUP_LT_JUMPI:d===17?DUP_DUP_GT_JUMPI:DUP_DUP_EQ_JUMPI
+        z=(op-128)|((b-128)<<8)
+        x=dest(c,p+3)
+        y=next(c,p+3)+1
+        count=5
+      } else if(op===128&&isPush(b)) {
+        const q2=next(c,q),q3=q2+1
+        if(c[q2]===20&&isPush(c[q3])&&c[next(c,q3)]===87&&push(c,q)) {
+          const v=tmp[0]
+          hnd=DUP1_PUSH_EQ_PUSH_JUMPI
+          y=dest(c,q3)
+          x=v
+          z=next(c,q3)+1
+          count=5
+        }
+      }
+    } else if(op>=144&&op<=159) {
+      hnd=144
+      x=op-143
+      if(fuse&&op===144&&c[q]===80) { hnd=SWAP1_POP; count=2 }
+    } else if(op===80) {
+      if(fuse&&c[q]===80) {
+        count=2
+        while(c[p+count]===80) count++
+        hnd=POP_RUN
+        x=count
+      }
+    } else if(op===91) emit=false
+    else if(op===88) x=p
+    else if(fuse&&(op===21||op===16||op===17||op===20)&&isPush(c[q])) {
+      const q2=next(c,q)
+      if(c[q2]===87) {
+        hnd=op===21?ISZERO_PUSH_JUMPI:op===16?LT_PUSH_JUMPI:op===17?GT_PUSH_JUMPI:EQ_PUSH_JUMPI
+        x=dest(c,q)
+        y=q2+1
+        count=3
+      }
+    } else if(fuse&&op===81&&isPush(c[q])&&c[next(c,q)]===29&&push(c,q)) {
+      const v=tmp[0]
+      hnd=MLOAD_PUSH_SAR
+      x=v<0||v>256?256:v
+      count=3
+    }
+    let op2=op
     for(let i=0;i<count;i++) {
-      op=c[pc]
-      min=Math.max(min,need[op]-height)
-      if(since[op]>h||need[op]>1024) min=1025
-      height+=delta[op]
-      max=Math.max(max,height)
-      gas+=cost[op]
+      op2=c[pc]
+      const nd=need[op2]
+      if(nd-height>min) min=nd-height
+      if(since[op2]>h||nd>1024) min=1025
+      height+=delta[op2]
+      if(height>max) max=height
+      gas+=cost[op2]
       pc=next(c,pc)
     }
-    // Resolve static branches and immediate shifts once per block. An
-    // invalid target is exceptional only when the branch is taken.
-    let operand=0
-    if(f===10||f===11||f>=16&&f<=20||f>=24) {
-      const push=p+(f>=24?3:f>=16?1:0)
-      for(let i=push+1;i<pc-1;i++) operand=Math.min(0x7fffffff,operand*256+c[i])
-      if(f!==16&&!validJump(c,operand)) operand=-1
+    if(emit) {
+      T[t]=hnd
+      T[t+1]=x
+      T[t+2]=y
+      T[t+3]=z
+      t+=4
+      last=hnd>=PUSH_JUMP?names[hnd-256]:''
     }
-    items.push(c[p],operand,pc,f)
-    if(!op||op===85||op===86||op===87||op===90||op>=240||c[pc]===91||pc-start>=512) break
+    if(!op2||op2===85||op2===86||op2===87||op2===90||op2>=240||c[pc]===91||pc-start>=512) {
+      if(op2&&op2!==86&&op2!==87&&op2!==243&&op2!==253&&op2!==254&&op2!==255) {
+        T[t]=NEXT
+        T[t+1]=pc>n?n:pc
+        t+=4
+      }
+      break
+    }
   }
-  items[0]=min
-  items[1]=max
-  items[2]=gas
-  return Int32Array.from(items)
+  T[ip]=min*8
+  T[ip+1]=(1024-max)*8
+  T[ip+2]=gas
+  plan.entry[start]=ip
+  plan.tn=t
+  plan.last=last
+  return ip
 }

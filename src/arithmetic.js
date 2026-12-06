@@ -1,4 +1,4 @@
-import { index, small, mul } from './word.js'
+import { isZero, small, mul } from './word.js'
 
 // Base 2^16 keeps each quotient estimate and the full 512-bit product's
 // column sums exact in doubles. Kernels are synchronous and never call out,
@@ -9,7 +9,7 @@ const x=new Uint32Array(16),y=new Uint32Array(16)
 function digits(d,s,i,negative=false) {
   let carry=+negative
   for(let j=0;j<8;j++) {
-    const a=negative?((~s[i+j])>>>0)+carry:s[i+j]
+    const a=negative?((~s[i+j])>>>0)+carry:s[i+j]>>>0
     d[2*j]=a&65535
     d[2*j+1]=a>>>16
     carry=+(a>0xffffffff)
@@ -79,9 +79,9 @@ function reduce(s,k,width,quotient,neg) {
   pack(s,k,quotient?q:u,neg)
 }
 export function divide(s,a,b,op) {
-  const top=index(s,a),divisor=index(s,b)
-  if(!divisor||!top) { small(s,b,0); return }
-  if(top!==Infinity&&divisor!==Infinity) {
+  if(isZero(s,a)||isZero(s,b)) { small(s,b,0); return }
+  if((s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7]|s[b+1]|s[b+2]|s[b+3]|s[b+4]|s[b+5]|s[b+6]|s[b+7])===0) {
+    const top=s[a]>>>0,divisor=s[b]>>>0
     small(s,b,op<6?Math.floor(top/divisor):top%divisor)
     return
   }
@@ -113,7 +113,7 @@ export function modular(s,a,b,k,op) {
     reduce(s,k,32,false,false)
   }
 }
-const powers=new Uint32Array(16)
+const powers=new Int32Array(16)
 export function exponent(s,a,b,bits) {
   small(powers,0,1)
   for(let j=0;j<8;j++) powers[8+j]=s[a+j]

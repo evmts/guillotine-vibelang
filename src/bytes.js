@@ -1,4 +1,4 @@
-export { hash } from '@tevm/voltaire/Keccak256'
+export { hash } from './keccak.js'
 export const EMPTY = new Uint8Array(0)
 export function bytes(x, n=32) {
   const b = new Uint8Array(n)

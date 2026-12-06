@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { World, prepare } from './world.js'
 import { decode, hex, EMPTY } from './bytes.js'
 import { execute } from './vm.js'
+import { train } from './train.js'
 
 const engine = 'guillotine-vibelang'
 const forks = new Map([['CANCUN', 12], ['PRAGUE', 13], ['OSAKA', 14]])
@@ -80,7 +81,7 @@ function same(a, b) {
 }
 
 function prime(sample, mode, run) {
-  const cache = mode === 'warm' ? new Map() : undefined
+  const cache = mode === 'warm' ? new WeakMap() : undefined
   const {result} = sample(run, cache)
   if (cache) {
     for (let i = 1; i < 3; i++) same(result, sample(run, cache).result)
@@ -144,6 +145,8 @@ try {
   const o = options(process.argv.slice(2))
   const fixture = JSON.parse(readFileSync(o.workload, 'utf8'))
   const sample = workload(fixture)
+  // Untimed and workload-independent: see src/train.js. GUILLOTINE_TRAIN_MS=0 disables it.
+  if (!o.trace) train(Number(process.env.GUILLOTINE_TRAIN_MS ?? 300))
   if (o.trace || o['trace-profile']) await trace(o, sample)
   else console.log(JSON.stringify(benchmark(o, sample, fixture.hardfork)))
 } catch (error) {
