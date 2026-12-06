@@ -1,0 +1,50 @@
+import type { Address } from "voltaire-effect/primitives"
+import { World, prepare } from "./world.js"
+import { execute } from "./vm.js"
+import { big } from "./bytes.js"
+
+export type Rules = { fork: number, tier: "adaptive" | "0" | "1" }
+export service Chain: Rules {
+  static readonly key = "guillotine-vibelang/Chain"
+}
+export error InvalidCall {
+  reason: string
+}
+export type Call = {
+  to: Address.AddressType
+  from: Address.AddressType
+  code: Uint8Array
+  data: Uint8Array
+  gas: number
+}
+export type Result = { ok: boolean, gas: number, out: Uint8Array }
+
+/** Execute a zero-value message in an isolated transaction context. */
+export effect function call(request: Call) {
+  const rules = try Chain
+  if (!Number.isSafeInteger(request.gas) || request.gas < 0) {
+    throw new InvalidCall({ reason: "Expected a non-negative safe gas limit" })
+  }
+  if (!Number.isInteger(rules.fork) || rules.fork < 0 || rules.fork > 14) {
+    throw new InvalidCall({ reason: "Unknown hardfork" })
+  }
+  if (request.from.length !== 20 || request.to.length !== 20) {
+    throw new InvalidCall({ reason: "Expected 20-byte Ethereum addresses" })
+  }
+  const result = try Effect.try({
+    try: () => {
+      const world = new World(rules.fork, rules.tier)
+      world.origin = big(request.from)
+      const to = big(request.to)
+      const target = world.account(to)
+      target.exists = true
+      target.code = request.code
+      const intrinsic = prepare(world, to, request.data, [], false)
+      if (request.gas < intrinsic) return null
+      return execute(world, to, 0n, request.data, request.gas - intrinsic, false) as Result
+    },
+    catch: (cause) => new InvalidCall({ reason: String(cause) }),
+  })
+  if (result === null) throw new InvalidCall({ reason: "Intrinsic gas exceeds limit" })
+  return result
+}

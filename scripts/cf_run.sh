@@ -29,16 +29,16 @@ if ! command -v zstd >/dev/null 2>&1; then
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$VIBE_URL" | zstd -dcq | tar -xf - -C / &
+curl -fsS "$VIBE_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
-  curl -fsS "$EEST_URL" | zstd -dcq | tar -xf - -C /tmp/eest &
+  curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &
   PIDS+=($!)
 fi
 if [[ "$NEED_BENCH" == "1" ]]; then
-  curl -fsS "$GUIL_URL" | zstd -dcq | tar -xf - -C /tmp/bins &
+  curl -fsS "$GUIL_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/bins &
   PIDS+=($!)
-  curl -fsS "$W45_URL" | zstd -dcq | tar -xf - -C /tmp &
+  curl -fsS "$W45_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp &
   PIDS+=($!)
 fi
 for p in "${PIDS[@]}"; do wait "$p"; done
@@ -47,5 +47,10 @@ export PATH="/opt/vibelang/bun/bin:/opt/vibelang/pkg/node_modules/.bin:$PATH"
 export NODE_PATH="/opt/vibelang/pkg/node_modules:${NODE_PATH:-}"
 export EEST_DIR=/tmp/eest/fixtures/state_tests
 cd /work
+# Expose only project dependencies. The cache also contains unrelated Effect 3 platform adapters.
+mkdir -p node_modules/@tevm
+for pkg in effect vibelang-runtime vibelang voltaire-effect @tevm/voltaire; do
+  ln -s "/opt/vibelang/pkg/node_modules/$pkg" "node_modules/$pkg"
+done
 eval "$CMD"
 '
