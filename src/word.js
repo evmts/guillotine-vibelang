@@ -2,6 +2,17 @@
 // Int32Array. Every kernel truncates with |0 or >>>0 so values stay int32 in
 // all JIT tiers. Bytecode, calldata and memory carry big-endian words.
 export const HUGE=0x7fffffff
+// The int32 bit pattern of an integral double in [0, 2^32). Shifting the
+// range first keeps the truncation inside int32, which JavaScriptCore
+// converts inline. A direct store of a value above 2^31 calls its runtime.
+export function u32(d) {
+  return ((d-2147483648)|0)^-2147483648
+}
+// The unsigned value of an int32 limb as a double, again without the
+// speculation that x>>>0 carries.
+export function f64(x) {
+  return (x^-2147483648)+2147483648
+}
 
 export function read(s,i) {
   let k=i+7
@@ -115,9 +126,9 @@ export function mul(s,a,b) {
   while(nb>0&&s[b+nb-1]===0) nb--
   if(na===0||nb===0) { small(s,b,0); return }
   if(na===1&&nb===1) {
-    const x=s[a]>>>0,y=s[b]>>>0,l=Math.imul(x,y)>>>0
-    s[b]=l
-    s[b+1]=Math.round((x*y-l)/4294967296)
+    const low=Math.imul(s[a],s[b])
+    s[b+1]=u32(Math.round((f64(s[a])*f64(s[b])-f64(low))/4294967296))
+    s[b]=low
     return
   }
   let carry=0
@@ -125,12 +136,12 @@ export function mul(s,a,b) {
     let low=carry,high=0
     const first=k-nb+1>0?k-nb+1:0,last=k<na-1?k:na-1
     for(let j=first;j<=last;j++) {
-      const x=s[a+j]>>>0,y=s[b+k-j]>>>0,l=Math.imul(x,y)>>>0
+      const x=s[a+j],y=s[b+k-j],l=f64(Math.imul(x,y))
       low+=l
-      high+=Math.round((x*y-l)/4294967296)
+      high+=Math.round((f64(x)*f64(y)-l)/4294967296)
     }
     const over=Math.floor(low/4294967296)
-    product[k]=low-over*4294967296
+    product[k]=u32(low-over*4294967296)
     carry=high+over
   }
   for(let k=0;k<8;k++) s[b+k]=product[k]

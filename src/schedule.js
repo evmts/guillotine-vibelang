@@ -88,31 +88,60 @@ export const PUSHS=256,PUSHC=257,NEXT=258,PUSH_JUMP=259,PUSH_JUMPI=260,ISZERO_PU
   DUP_DUP_EQ_JUMPI=267,PUSH_ADD=268,PUSH_SUB=269,PUSH_AND=270,AND_MASK160=271,PUSH_SHL=272,
   PUSH_SHR=273,PUSH_MSTORE=274,PUSH_MLOAD=275,SWAP1_POP=276,POP_RUN=277,DUP_ADD_MLOAD=278,
   DUP1_SWAP2_MUL=279,DUP1_SWAP2_ADD=280,MLOAD_PUSH_SAR=281,PUSH_SWAP1_DIV=282,
-  DUP1_PUSH_EQ_PUSH_JUMPI=283
+  DUP1_PUSH_EQ_PUSH_JUMPI=283,PUSH_SHL_BITS=284,PUSH_SHR_BITS=285,PUSH_SHR_LIMBS=286
 // Fusion names by handler number minus 256.
 export const names=['','','','PUSH_JUMP','PUSH_JUMPI','ISZERO_PUSH_JUMPI','LT_PUSH_JUMPI',
   'GT_PUSH_JUMPI','EQ_PUSH_JUMPI','DUP_DUP_LT_JUMPI','DUP_DUP_GT_JUMPI','DUP_DUP_EQ_JUMPI',
   'PUSH_ADD','PUSH_SUB','PUSH_AND','AND_MASK160','PUSH_SHL','PUSH_SHR','PUSH_MSTORE','PUSH_MLOAD',
   'SWAP1_POP','POP_RUN','DUP_ADD_MLOAD','DUP1_SWAP2_MUL','DUP1_SWAP2_ADD','MLOAD_PUSH_SAR',
-  'PUSH_SWAP1_DIV','DUP1_PUSH_EQ_PUSH_JUMPI']
+  'PUSH_SWAP1_DIV','DUP1_PUSH_EQ_PUSH_JUMPI','PUSH_SHL','PUSH_SHR','PUSH_SHR']
 
 // Per-code analysis shared by every frame that runs the code under one fork
-// and fusion policy. entry[pc] is the schedule offset of the block compiled
-// at pc, or minus the number of Tier 0 visits so far. T holds every compiled
-// block back to back: a four-int header (minimum stack limbs, maximum stack
-// limbs, static gas, unused) and then four ints per instruction (handler and
-// three operands). K holds wide PUSH constants as limbs.
+// and fusion policy. Nothing in it is sized by the code: E is an
+// open-addressed map with three ints per block entry (pc + 1, then the
+// schedule offset of the compiled block or minus the Tier 0 visits so far,
+// then the JUMPDEST proof: 0 unknown, 1 valid, 2 invalid). T holds every
+// compiled block back to back: a four-int header (minimum stack limbs,
+// maximum stack limbs, static gas, unused) and then four ints per
+// instruction (handler and three operands). K holds wide PUSH constants.
+const NONE=new Int32Array(0)
 export function makePlan(code,h,fuse) {
-  const n=code.length
-  return {h,fuse,code,entry:new Int32Array(n+1),proved:new Uint8Array(n+1),
-    T:new Int32Array(512),tn:4,K:new Int32Array(64),kn:0,last:''}
+  return {h,fuse,code,E:new Int32Array(192),mask:63,count:0,T:NONE,tn:4,K:NONE,kn:0,last:''}
+}
+// Offset in plan.E of the entry for pc, inserted on a miss. Insertion can
+// replace plan.E, so callers read plan.E after this returns.
+export function slot(plan,pc) {
+  let E=plan.E,mask=plan.mask,j=(Math.imul(pc,-1640531535)>>>12)&mask
+  for(;;) {
+    const k=E[j*3]
+    if(k===pc+1) return j*3
+    if(k===0) break
+    j=(j+1)&mask
+  }
+  if(++plan.count*2>mask+1) {
+    const old=E
+    mask=plan.mask=mask*2+1
+    E=plan.E=new Int32Array((mask+1)*3)
+    for(let i=0;i<old.length;i+=3) {
+      if(old[i]===0) continue
+      let q=(Math.imul(old[i]-1,-1640531535)>>>12)&mask
+      while(E[q*3]!==0) q=(q+1)&mask
+      E[q*3]=old[i]
+      E[q*3+1]=old[i+1]
+      E[q*3+2]=old[i+2]
+    }
+    j=(Math.imul(pc,-1640531535)>>>12)&mask
+    while(E[j*3]!==0) j=(j+1)&mask
+  }
+  E[j*3]=pc+1
+  return j*3
 }
 const tmp=new Int32Array(8)
 function pool(plan) {
   let K=plan.K
   const k=plan.kn
   if(k+8>K.length) {
-    K=new Int32Array(K.length*2)
+    K=new Int32Array(Math.max(64,K.length*2))
     K.set(plan.K)
     plan.K=K
   }
@@ -136,14 +165,14 @@ const isPush=op=>op>=95&&op<=127
 // at gas observers and control transfers only.
 export function compile(plan,start) {
   const c=plan.code,h=plan.h,fuse=plan.fuse,n=c.length
-  if(plan.tn+2400>plan.T.length) {
-    const next=new Int32Array(Math.max(plan.T.length*2,plan.tn+2400))
-    next.set(plan.T)
-    plan.T=next
-  }
-  const T=plan.T,ip=plan.tn
-  let t=ip+4,pc=start,height=0,min=0,max=0,gas=0,last=''
+  const ip=plan.tn
+  let T=plan.T,t=ip+4,pc=start,height=0,min=0,max=0,gas=0,last=''
   for(;;) {
+    if(t+12>T.length) {
+      const next=new Int32Array(Math.max(256,T.length*2))
+      next.set(T)
+      T=plan.T=next
+    }
     if(pc>=n) {
       T[t]=0
       t+=4
@@ -159,7 +188,13 @@ export function compile(plan,start) {
       else if(one&&b===3) { hnd=PUSH_SUB; x=v; count=2 }
       else if(b===22&&(tmp[0]&tmp[1]&tmp[2]&tmp[3]&tmp[4])===-1&&(tmp[5]|tmp[6]|tmp[7])===0) { hnd=AND_MASK160; count=2 }
       else if(one&&b===22) { hnd=PUSH_AND; x=v; count=2 }
-      else if(one&&(b===27||b===28)) { hnd=b===27?PUSH_SHL:PUSH_SHR; x=v<0||v>256?256:v; count=2 }
+      else if(one&&(b===27||b===28)) {
+        // Shifts under 32 bits and whole-limb right shifts get loop-free handlers.
+        x=v<0||v>256?256:v
+        hnd=x>0&&x<32?(b===27?PUSH_SHL_BITS:PUSH_SHR_BITS):b===28&&x>=32&&x<256&&!(x&31)?PUSH_SHR_LIMBS:b===27?PUSH_SHL:PUSH_SHR
+        if(hnd===PUSH_SHR_LIMBS) x>>=5
+        count=2
+      }
       else if(one&&v>=0&&v<0x7fff0000&&(b===82||b===81)) { hnd=b===82?PUSH_MSTORE:PUSH_MLOAD; x=v; count=2 }
       else if(b===144&&c[q+1]===4) { hnd=PUSH_SWAP1_DIV; x=pool(plan); count=3 }
       else if(one) { hnd=PUSHS; x=v }
@@ -245,7 +280,8 @@ export function compile(plan,start) {
   T[ip]=min*8
   T[ip+1]=(1024-max)*8
   T[ip+2]=gas
-  plan.entry[start]=ip
+  const e=slot(plan,start)
+  plan.E[e+1]=ip
   plan.tn=t
   plan.last=last
   return ip

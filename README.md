@@ -37,9 +37,11 @@ Fork IDs are chronological from Frontier (0) to Osaka (14), as enumerated in `sr
 
 ## Execution and tracing
 
-Tier 0 executes raw bytecode and checks jump destinations locally. Adaptive execution compiles a block on its third entry. Tier 1 uses a dense `Int32Array` schedule with batched gas and stack checks, resolved static branches and fused instructions. Warm samples reuse schedules for immutable bytecode within a fork and fusion policy. The interpreter drives nested frames without host recursion.
+Tier 0 executes raw bytecode and checks jump destinations locally. Adaptive execution compiles a block on its third entry. Tier 1 runs one dense `switch` over an `Int32Array` schedule with batched gas and stack checks, resolved static branches and fused instructions. Warm samples reuse schedules for immutable bytecode within a fork and fusion policy. The interpreter drives nested frames from an explicit loop over pooled frame objects, without generators or host recursion.
 
-Each frame has a reusable 1,024-word stack of eight 32-bit limbs per word and a growing byte array for memory. Arithmetic, comparisons, shifts, stack shuffles and word loads/stores use reusable buffers. State and host boundaries still use bigint values, and calls, logs, memory growth, hashing and precompiles can allocate.
+Each frame has a reusable 1,024-word stack of eight int32 limbs per word and a growing byte array for memory, read and written through a `DataView`. Add, subtract and compare use int32 operations only. Storage lives in a flat int32 slot table per transaction with an int32 undo journal, and accounts resolve through an index over their address limbs. Keccak-256 is a generated 32-bit lane-split permutation in `src/keccak.js` that writes the digest into stack limbs. BigInt remains at the edges: balances, nonces, block context, the first load and final flush of a storage slot, and the Voltaire precompiles. Calls, logs, returns and memory growth can allocate.
+
+The benchmark CLI trains the JavaScript JITs before timing by running the fixed corpus in `src/train.js`. Library users who want the same start-up behavior can call `train(ms)` from that module. [PERF_REVIEW.md](PERF_REVIEW.md) explains the design and what was measured.
 
 ```sh
 NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/workloads/factorial.json --mode warm'
@@ -52,12 +54,12 @@ Both trace flags accept a file path or `-` for stdout. `--trace` runs once and e
 
 ## Benchmark results
 
-Both runtimes matched Zig exactly in **90/90 comparisons** across 45 workloads in warm and cold modes. Bun 1.4.5 is the benchmark default. Set `GUILLOTINE_RUNTIME=node` to use Node 24.22.2. The table shows geometric means of per-workload median execution times in 4-vCPU Cloudflare Containers, with two warmups and three samples per workload.
+Both runtimes matched Zig exactly in **90/90 comparisons** across 45 workloads in warm and cold modes. Bun 1.4.5 is the benchmark default. Set `GUILLOTINE_RUNTIME=node` to use Node 24.22.2. The table shows geometric means of per-workload median execution times in 4-vCPU Cloudflare Containers, with two warmups and three samples per workload, after the CLI's untimed JIT training.
 
 | Runtime | Warm | Cold |
 | --- | ---: | ---: |
-| Bun 1.4.5 | 1.258 ms | 1.557 ms |
-| Node 24.22.2 | 1.450 ms | 1.566 ms |
-| Zig Guillotine `cbf0abf` | 0.0307 ms | 0.0354 ms |
+| Bun 1.4.5 | 0.162 ms | 0.200 ms |
+| Node 24.22.2 | 0.348 ms | 0.470 ms |
+| Zig Guillotine `cbf0abf` | 0.0329 ms | 0.0400 ms |
 
-Bun led on the warm suite. Cold results were within 1% of each other. Node was faster on several compute-heavy workloads, including `onchain_lm_v2`. Zig won all 45 workloads in both modes. See [BENCHMARKS.md](BENCHMARKS.md) for the measurements and reproduction commands.
+Bun runs the suite at about one fifth of Zig's speed in both modes. Zig won all 45 warm workloads and 43 of 45 cold workloads. With `GUILLOTINE_TRAIN_MS=0` the same suite runs at 0.03×–0.04× of Zig, because three samples do not warm a JavaScript JIT. See [BENCHMARKS.md](BENCHMARKS.md) for the measurements, the host variance and reproduction commands.

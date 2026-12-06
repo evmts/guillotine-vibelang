@@ -1,4 +1,4 @@
-import { isZero, small, mul } from './word.js'
+import { isZero, small, mul, u32, f64 } from './word.js'
 
 // Base 2^16 keeps each quotient estimate and the full 512-bit product's
 // column sums exact in doubles. Kernels are synchronous and never call out,
@@ -81,8 +81,29 @@ function reduce(s,k,width,quotient,neg) {
 export function divide(s,a,b,op) {
   if(isZero(s,a)||isZero(s,b)) { small(s,b,0); return }
   if((s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7]|s[b+1]|s[b+2]|s[b+3]|s[b+4]|s[b+5]|s[b+6]|s[b+7])===0) {
-    const top=s[a]>>>0,divisor=s[b]>>>0
-    small(s,b,op<6?Math.floor(top/divisor):top%divisor)
+    const top=f64(s[a]),divisor=f64(s[b])
+    small(s,b,u32(op<6?Math.floor(top/divisor):top%divisor))
+    return
+  }
+  // A divisor of one limb needs no quotient estimate: fold the numerator's
+  // 16-bit digits through a remainder below 2^32, exact in doubles.
+  if((s[b+1]|s[b+2]|s[b+3]|s[b+4]|s[b+5]|s[b+6]|s[b+7])===0&&(op===4||op===6||s[a+7]>=0)) {
+    const d=f64(s[b])
+    let r=0,j=7
+    while(j>0&&s[a+j]===0) j--
+    for(let k=j;k>=0;k--) {
+      const x=s[a+k]
+      let t=r*65536+(x>>>16)
+      const hi=Math.floor(t/d)
+      t=(t-hi*d)*65536+(x&65535)
+      const lo=Math.floor(t/d)
+      r=t-lo*d
+      limbs[k]=(hi<<16)|lo
+    }
+    if(op<6) {
+      for(let k=0;k<=j;k++) s[b+k]=limbs[k]
+      for(let k=j+1;k<8;k++) s[b+k]=0
+    } else small(s,b,u32(r))
     return
   }
   const negA=!!(op&1&&s[a+7]>>>31),negB=!!(op&1&&s[b+7]>>>31)
@@ -113,6 +134,7 @@ export function modular(s,a,b,k,op) {
     reduce(s,k,32,false,false)
   }
 }
+const limbs=new Int32Array(8)
 const powers=new Int32Array(16)
 export function exponent(s,a,b,bits) {
   small(powers,0,1)

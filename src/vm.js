@@ -5,10 +5,10 @@ import { createAddress, concat } from './trie.js'
 import { delegation } from './world.js'
 import { precompile } from './pre.js'
 import {
-  read, write, small, idx, isZero, eq, copy, load, loadz, addw, subw, mul, ult, slt,
+  read, write, small, idx, isZero, eq, copy, load, loadz, addw, subw, mul, ult, slt, u32,
   shift, signextend, byte, clz,
 } from './word.js'
-import { cost, since, need, delta, validJump, compile, makePlan, names } from './schedule.js'
+import { cost, since, need, delta, validJump, compile, makePlan, slot, names } from './schedule.js'
 
 const MASK=(1n<<160n)-1n, SAFE=9007199254740991n
 
@@ -270,12 +270,20 @@ function expand(f,p,n) {
   return true
 }
 function jumpOk(plan,d) {
-  const v=plan.proved[d]
-  if(v!==0) return v===1
+  const e=slot(plan,d),E=plan.E
+  if(E[e+2]!==0) return E[e+2]===1
   // @trace trace.proofs++
   const ok=validJump(plan.code,d)
-  plan.proved[d]=ok?1:2
+  E[e+2]=ok?1:2
   return ok
+}
+function build(plan,pc) {
+  // @trace const t0=performance.now()
+  const ip=compile(plan,pc)
+  // @trace trace.compileNs+=Math.round((performance.now()-t0)*1e6)
+  // @trace trace.compiled(plan.last)
+  // @trace trace.promotions++
+  return ip
 }
 function mload(s,i,dv,p) {
   s[i]=dv.getInt32(p+28); s[i+1]=dv.getInt32(p+24); s[i+2]=dv.getInt32(p+20); s[i+3]=dv.getInt32(p+16)
@@ -477,7 +485,7 @@ function slow(f,op) {
       if(f.reserve) write(s,a+8,f.reserve+BigInt(f.gas))
       else {
         const g=f.gas,high=Math.floor(g/4294967296)
-        small(s,a+8,g-high*4294967296)
+        small(s,a+8,u32(g-high*4294967296))
         s[a+9]=high
       }
       return 0
@@ -584,20 +592,16 @@ function slow(f,op) {
 function run(f) {
   const mode=f.mode
   if(mode===0) return run0(f)
-  const plan=f.plan,E=plan.entry,n=f.code.length
+  const plan=f.plan,n=f.code.length
   for(;;) {
     const pc=f.pc
     if(pc>=n) return halt(f,true,EMPTY)
-    let ip=E[pc]
+    const e=slot(plan,pc)
+    let ip=plan.E[e+1]
     if(ip<=0) {
-      if(mode===1||ip<=-2) {
-        // @trace const t0=performance.now()
-        ip=compile(plan,pc)
-        // @trace trace.compileNs+=Math.round((performance.now()-t0)*1e6)
-        // @trace trace.compiled(plan.last)
-        // @trace trace.promotions++
-      } else {
-        E[pc]=ip-1
+      if(mode===1||ip<=-2) ip=build(plan,pc)
+      else {
+        plan.E[e+1]=ip-1
         ip=0
       }
     }
@@ -610,7 +614,7 @@ function run(f) {
 // local JUMPDEST proofs. In adaptive mode it returns 0 at a block entry that
 // Tier 1 already compiled or is due to compile.
 function run0(f) {
-  const w=f.w,h=w.fork,code=f.code,n=code.length,s=f.stack,plan=f.plan,E=plan.entry
+  const w=f.w,h=w.fork,code=f.code,n=code.length,s=f.stack,plan=f.plan
   const adaptive=f.mode===2
   let pc=f.pc,sp=f.sp,gas=f.gas
   for(;;) {
@@ -683,14 +687,14 @@ function run0(f) {
         }
     }
     if(adaptive&&(edge||code[pc]===91)) {
-      const e=E[pc]
-      if(e>0||e<=-2) {
+      const e=slot(plan,pc),E=plan.E,v=E[e+1]
+      if(v>0||v<=-2) {
         f.pc=pc
         f.sp=sp
         f.gas=gas
         return 0
       }
-      E[pc]=e-1
+      E[e+1]=v-1
     }
   }
 }
@@ -698,8 +702,11 @@ function run0(f) {
 // Tier 1 dispatches a dense int32 schedule. Each block header settles the
 // static gas and the stack bounds of the whole block once. sp counts limbs.
 function run1(f,ip) {
-  const s=f.stack,plan=f.plan,T=plan.T,E=plan.entry,K=plan.K,n=f.code.length
-  let sp=f.sp<<3,gas=f.gas,dv=f.dv,memSize=f.memSize,pc=0
+  // Function-scoped var, not var or const: JavaScriptCore emits a TDZ check
+  // at each use of a lexical binding inside the switch, and those bytes
+  // count toward the 20,000-byte limit above which FTL never compiles this.
+  var s=f.stack,plan=f.plan,T=plan.T,E=plan.E,mask=plan.mask,K=plan.K,n=f.code.length
+  var sp=f.sp<<3,gas=f.gas,dv=f.dv,memSize=f.memSize,pc=0,dynamic=false
   for(;;) {
     if(sp<T[ip]||sp>T[ip+1]||(gas-=T[ip+2])<0) return fail(f)
     ip+=4
@@ -707,8 +714,8 @@ function run1(f,ip) {
       // @trace trace.dispatch(1,T[ip]>=259?names[T[ip]-256]:'')
       switch(T[ip]) {
         case 1: { // ADD
-          const a=sp-8,b=sp-16
-          let x=s[a],y=s[b],r=(x|0)+(y|0)|0,c=((x&y)|((x|y)&~r))>>>31
+          var a=sp-8,b=sp-16
+          var x=s[a],y=s[b],r=(x|0)+(y|0)|0,c=((x&y)|((x|y)&~r))>>>31
           s[b]=r
           x=s[a+1]; y=s[b+1]; r=((x|0)+(y|0)|0)+c|0; c=((x&y)|((x|y)&~r))>>>31; s[b+1]=r
           x=s[a+2]; y=s[b+2]; r=((x|0)+(y|0)|0)+c|0; c=((x&y)|((x|y)&~r))>>>31; s[b+2]=r
@@ -722,8 +729,8 @@ function run1(f,ip) {
         }
         case 2: mul(s,sp-8,sp-16); sp-=8; break
         case 3: { // SUB
-          const a=sp-8,b=sp-16
-          let x=s[a],y=s[b],r=(x|0)-(y|0)|0,c=((~x&y)|((~x|y)&r))>>>31
+          var a=sp-8,b=sp-16
+          var x=s[a],y=s[b],r=(x|0)-(y|0)|0,c=((~x&y)|((~x|y)&r))>>>31
           s[b]=r
           x=s[a+1]; y=s[b+1]; r=((x|0)-(y|0)|0)-c|0; c=((~x&y)|((~x|y)&r))>>>31; s[b+1]=r
           x=s[a+2]; y=s[b+2]; r=((x|0)-(y|0)|0)-c|0; c=((~x&y)|((~x|y)&r))>>>31; s[b+2]=r
@@ -739,8 +746,8 @@ function run1(f,ip) {
         case 8:case 9: modular(s,sp-8,sp-16,sp-24,T[ip]); sp-=16; break
         case 11: signextend(s,sp-8,sp-16); sp-=8; break
         case 16: { // LT
-          const a=sp-8,b=sp-16
-          let j=7
+          var a=sp-8,b=sp-16
+          var j=7
           while(j>0&&s[a+j]===s[b+j]) j--
           s[b]=(s[a+j]^-2147483648)<(s[b+j]^-2147483648)?1:0
           s[b+1]=s[b+2]=s[b+3]=s[b+4]=s[b+5]=s[b+6]=s[b+7]=0
@@ -748,18 +755,18 @@ function run1(f,ip) {
           break
         }
         case 17: { // GT
-          const a=sp-8,b=sp-16
-          let j=7
+          var a=sp-8,b=sp-16
+          var j=7
           while(j>0&&s[a+j]===s[b+j]) j--
           s[b]=(s[a+j]^-2147483648)>(s[b+j]^-2147483648)?1:0
           s[b+1]=s[b+2]=s[b+3]=s[b+4]=s[b+5]=s[b+6]=s[b+7]=0
           sp=a
           break
         }
-        case 18: { const b=sp-16; small(s,b,slt(s,sp-8,b)?1:0); sp-=8; break }
-        case 19: { const b=sp-16; small(s,b,slt(s,b,sp-8)?1:0); sp-=8; break }
+        case 18: { var b=sp-16; small(s,b,slt(s,sp-8,b)?1:0); sp-=8; break }
+        case 19: { var b=sp-16; small(s,b,slt(s,b,sp-8)?1:0); sp-=8; break }
         case 20: { // EQ
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           s[b]=((s[a]^s[b])|(s[a+1]^s[b+1])|(s[a+2]^s[b+2])|(s[a+3]^s[b+3])|
             (s[a+4]^s[b+4])|(s[a+5]^s[b+5])|(s[a+6]^s[b+6])|(s[a+7]^s[b+7]))===0?1:0
           s[b+1]=s[b+2]=s[b+3]=s[b+4]=s[b+5]=s[b+6]=s[b+7]=0
@@ -767,34 +774,34 @@ function run1(f,ip) {
           break
         }
         case 21: { // ISZERO
-          const a=sp-8
+          var a=sp-8
           s[a]=(s[a]|s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])===0?1:0
           s[a+1]=s[a+2]=s[a+3]=s[a+4]=s[a+5]=s[a+6]=s[a+7]=0
           break
         }
         case 22: { // AND
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           s[b]&=s[a]; s[b+1]&=s[a+1]; s[b+2]&=s[a+2]; s[b+3]&=s[a+3]
           s[b+4]&=s[a+4]; s[b+5]&=s[a+5]; s[b+6]&=s[a+6]; s[b+7]&=s[a+7]
           sp=a
           break
         }
         case 23: { // OR
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           s[b]|=s[a]; s[b+1]|=s[a+1]; s[b+2]|=s[a+2]; s[b+3]|=s[a+3]
           s[b+4]|=s[a+4]; s[b+5]|=s[a+5]; s[b+6]|=s[a+6]; s[b+7]|=s[a+7]
           sp=a
           break
         }
         case 24: { // XOR
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           s[b]^=s[a]; s[b+1]^=s[a+1]; s[b+2]^=s[a+2]; s[b+3]^=s[a+3]
           s[b+4]^=s[a+4]; s[b+5]^=s[a+5]; s[b+6]^=s[a+6]; s[b+7]^=s[a+7]
           sp=a
           break
         }
         case 25: { // NOT
-          const a=sp-8
+          var a=sp-8
           s[a]=~s[a]; s[a+1]=~s[a+1]; s[a+2]=~s[a+2]; s[a+3]=~s[a+3]
           s[a+4]=~s[a+4]; s[a+5]=~s[a+5]; s[a+6]=~s[a+6]; s[a+7]=~s[a+7]
           break
@@ -803,7 +810,7 @@ function run1(f,ip) {
         case 27:case 28:case 29: shift(s,sp-16,idx(s,sp-8),T[ip]); sp-=8; break
         case 80: sp-=8; break
         case 81: { // MLOAD
-          const a=sp-8,p=s[a]
+          var a=sp-8,p=s[a]
           if((s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])!==0||p<0||p+32>memSize) {
             f.gas=gas
             if(!expand(f,idx(s,a),32)) return fail(f)
@@ -816,7 +823,7 @@ function run1(f,ip) {
           break
         }
         case 82: { // MSTORE
-          const a=sp-8,b=sp-16,p=s[a]
+          var a=sp-8,b=sp-16,p=s[a]
           if((s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])!==0||p<0||p+32>memSize) {
             f.gas=gas
             if(!expand(f,idx(s,a),32)) return fail(f)
@@ -830,19 +837,20 @@ function run1(f,ip) {
           break
         }
         case 86: { // JUMP
-          const d=idx(s,sp-8)
+          pc=idx(s,sp-8)
           sp-=8
-          if(d>=n||!jumpOk(plan,d)) return fail(f)
-          pc=d
+          if(pc>=n) return fail(f)
+          dynamic=true
           break body
         }
         case 87: { // JUMPI
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           sp=b
           if((s[b]|s[b+1]|s[b+2]|s[b+3]|s[b+4]|s[b+5]|s[b+6]|s[b+7])===0) pc=T[ip+1]
           else {
             pc=idx(s,a)
-            if(pc>=n||!jumpOk(plan,pc)) return fail(f)
+            if(pc>=n) return fail(f)
+            dynamic=true
           }
           break body
         }
@@ -852,15 +860,15 @@ function run1(f,ip) {
           sp+=8
           break
         case 128: { // DUP
-          const src=sp-8-(T[ip+1]<<3)
+          var src=sp-8-(T[ip+1]<<3)
           s[sp]=s[src]; s[sp+1]=s[src+1]; s[sp+2]=s[src+2]; s[sp+3]=s[src+3]
           s[sp+4]=s[src+4]; s[sp+5]=s[src+5]; s[sp+6]=s[src+6]; s[sp+7]=s[src+7]
           sp+=8
           break
         }
         case 144: { // SWAP
-          const a=sp-8,src=a-(T[ip+1]<<3)
-          let t=s[a]; s[a]=s[src]; s[src]=t
+          var a=sp-8,src=a-(T[ip+1]<<3)
+          var t=s[a]; s[a]=s[src]; s[src]=t
           t=s[a+1]; s[a+1]=s[src+1]; s[src+1]=t
           t=s[a+2]; s[a+2]=s[src+2]; s[src+2]=t
           t=s[a+3]; s[a+3]=s[src+3]; s[src+3]=t
@@ -876,7 +884,7 @@ function run1(f,ip) {
           sp+=8
           break
         case 257: { // PUSHC
-          const k=T[ip+1]
+          var k=T[ip+1]
           s[sp]=K[k]; s[sp+1]=K[k+1]; s[sp+2]=K[k+2]; s[sp+3]=K[k+3]
           s[sp+4]=K[k+4]; s[sp+5]=K[k+5]; s[sp+6]=K[k+6]; s[sp+7]=K[k+7]
           sp+=8
@@ -888,7 +896,7 @@ function run1(f,ip) {
           if(pc<0) return fail(f)
           break body
         case 260: { // PUSH_JUMPI
-          const a=sp-8
+          var a=sp-8
           sp=a
           if((s[a]|s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])===0) pc=T[ip+2]
           else {
@@ -898,7 +906,7 @@ function run1(f,ip) {
           break body
         }
         case 261: { // ISZERO_PUSH_JUMPI
-          const a=sp-8
+          var a=sp-8
           sp=a
           if((s[a]|s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])!==0) pc=T[ip+2]
           else {
@@ -908,11 +916,11 @@ function run1(f,ip) {
           break body
         }
         case 262:case 263: { // LT_PUSH_JUMPI, GT_PUSH_JUMPI
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           sp=b
-          let j=7
+          var j=7
           while(j>0&&s[a+j]===s[b+j]) j--
-          const x=s[a+j]^-2147483648,y=s[b+j]^-2147483648
+          var x=s[a+j]^-2147483648,y=s[b+j]^-2147483648
           if(T[ip]===262?x<y:x>y) {
             pc=T[ip+1]
             if(pc<0) return fail(f)
@@ -920,7 +928,7 @@ function run1(f,ip) {
           break body
         }
         case 264: { // EQ_PUSH_JUMPI
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           sp=b
           if(((s[a]^s[b])|(s[a+1]^s[b+1])|(s[a+2]^s[b+2])|(s[a+3]^s[b+3])|
             (s[a+4]^s[b+4])|(s[a+5]^s[b+5])|(s[a+6]^s[b+6])|(s[a+7]^s[b+7]))===0) {
@@ -930,10 +938,10 @@ function run1(f,ip) {
           break body
         }
         case 265:case 266:case 267: { // DUP_DUP_LT/GT/EQ_JUMPI
-          const a=sp-8,z=T[ip+3],left=a-((z&255)<<3),m=z>>8,right=m===0?left:a-((m-1)<<3)
-          let j=7
+          var a=sp-8,z=T[ip+3],left=a-((z&255)<<3),m=z>>8,right=m===0?left:a-((m-1)<<3)
+          var j=7
           while(j>0&&s[right+j]===s[left+j]) j--
-          const x=s[right+j]^-2147483648,y=s[left+j]^-2147483648,h=T[ip]
+          var x=s[right+j]^-2147483648,y=s[left+j]^-2147483648,h=T[ip]
           if(h===265?x<y:h===266?x>y:x===y) {
             pc=T[ip+1]
             if(pc<0) return fail(f)
@@ -941,19 +949,19 @@ function run1(f,ip) {
           break body
         }
         case 268: { // PUSH_ADD
-          const a=sp-8,x=s[a],c=T[ip+1],r=(x|0)+(c|0)|0
+          var a=sp-8,x=s[a],c=T[ip+1],r=(x|0)+(c|0)|0
           s[a]=r
           if((((x&c)|((x|c)&~r))>>>31)!==0) {
-            let j=a+1
+            var j=a+1
             while(j<sp&&(s[j]=(s[j]|0)+1|0)===0) j++
           }
           break
         }
         case 269: { // PUSH_SUB: constant minus top
-          const a=sp-8,c=T[ip+1]
-          let y=s[a],r=(c|0)-(y|0)|0,w=((~c&y)|((~c|y)&r))>>>31
+          var a=sp-8,c=T[ip+1]
+          var y=s[a],r=(c|0)-(y|0)|0,w=((~c&y)|((~c|y)&r))>>>31
           s[a]=r
-          for(let j=a+1;j<sp;j++) {
+          for(var j=a+1;j<sp;j++) {
             y=s[j]
             r=(~y|0)+(1-w)|0
             w=(y|r)>>>31
@@ -962,7 +970,7 @@ function run1(f,ip) {
           break
         }
         case 270: { // PUSH_AND
-          const a=sp-8
+          var a=sp-8
           s[a]&=T[ip+1]
           s[a+1]=s[a+2]=s[a+3]=s[a+4]=s[a+5]=s[a+6]=s[a+7]=0
           break
@@ -971,7 +979,7 @@ function run1(f,ip) {
         case 272: shift(s,sp-8,T[ip+1],27); break // PUSH_SHL
         case 273: shift(s,sp-8,T[ip+1],28); break // PUSH_SHR
         case 274: { // PUSH_MSTORE
-          const b=sp-8,p=T[ip+1]
+          var b=sp-8,p=T[ip+1]
           if(p+32>memSize) {
             f.gas=gas
             if(!expand(f,p,32)) return fail(f)
@@ -985,7 +993,7 @@ function run1(f,ip) {
           break
         }
         case 275: { // PUSH_MLOAD
-          const p=T[ip+1]
+          var p=T[ip+1]
           if(p+32>memSize) {
             f.gas=gas
             if(!expand(f,p,32)) return fail(f)
@@ -999,7 +1007,7 @@ function run1(f,ip) {
           break
         }
         case 276: { // SWAP1_POP
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           s[b]=s[a]; s[b+1]=s[a+1]; s[b+2]=s[a+2]; s[b+3]=s[a+3]
           s[b+4]=s[a+4]; s[b+5]=s[a+5]; s[b+6]=s[a+6]; s[b+7]=s[a+7]
           sp=a
@@ -1007,10 +1015,16 @@ function run1(f,ip) {
         }
         case 277: sp-=T[ip+1]<<3; break // POP_RUN
         case 278: { // DUP_ADD_MLOAD
-          const a=sp-8
-          copy(s,a-(T[ip+1]<<3),s,sp)
-          addw(s,sp,a)
-          const p=idx(s,a)
+          var a=sp-8,d=a-(T[ip+1]<<3),x=s[a],y=s[d]
+          var p=0
+          // Two offsets below 2^30 add without a carry chain.
+          if(((x|y)>>>30|s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7]|
+            s[d+1]|s[d+2]|s[d+3]|s[d+4]|s[d+5]|s[d+6]|s[d+7])===0) p=x+y|0
+          else {
+            copy(s,d,s,sp)
+            addw(s,sp,a)
+            p=idx(s,a)
+          }
           if(p+32>memSize) {
             f.gas=gas
             if(!expand(f,p,32)) return fail(f)
@@ -1022,7 +1036,7 @@ function run1(f,ip) {
           break
         }
         case 279:case 280: { // DUP1_SWAP2_MUL, DUP1_SWAP2_ADD
-          const a=sp-8,b=sp-16
+          var a=sp-8,b=sp-16
           copy(s,a,s,sp)
           if(T[ip]===279) mul(s,b,a)
           else addw(s,b,a)
@@ -1030,7 +1044,7 @@ function run1(f,ip) {
           break
         }
         case 281: { // MLOAD_PUSH_SAR
-          const a=sp-8,p=idx(s,a)
+          var a=sp-8,p=idx(s,a)
           if(p+32>memSize) {
             f.gas=gas
             if(!expand(f,p,32)) return fail(f)
@@ -1043,14 +1057,37 @@ function run1(f,ip) {
           break
         }
         case 282: { // PUSH_SWAP1_DIV: top divided by the constant
-          const a=sp-8
+          var a=sp-8
           copy(K,T[ip+1],s,sp)
           divide(s,a,sp,4)
           copy(s,sp,s,a)
           break
         }
+        case 284: { // PUSH_SHL by 1..31 bits
+          var a=sp-8,r=T[ip+1],q=32-r
+          s[a+7]=(s[a+7]<<r)|(s[a+6]>>>q); s[a+6]=(s[a+6]<<r)|(s[a+5]>>>q)
+          s[a+5]=(s[a+5]<<r)|(s[a+4]>>>q); s[a+4]=(s[a+4]<<r)|(s[a+3]>>>q)
+          s[a+3]=(s[a+3]<<r)|(s[a+2]>>>q); s[a+2]=(s[a+2]<<r)|(s[a+1]>>>q)
+          s[a+1]=(s[a+1]<<r)|(s[a]>>>q); s[a]=s[a]<<r
+          break
+        }
+        case 285: { // PUSH_SHR by 1..31 bits
+          var a=sp-8,r=T[ip+1],q=32-r
+          s[a]=(s[a]>>>r)|(s[a+1]<<q); s[a+1]=(s[a+1]>>>r)|(s[a+2]<<q)
+          s[a+2]=(s[a+2]>>>r)|(s[a+3]<<q); s[a+3]=(s[a+3]>>>r)|(s[a+4]<<q)
+          s[a+4]=(s[a+4]>>>r)|(s[a+5]<<q); s[a+5]=(s[a+5]>>>r)|(s[a+6]<<q)
+          s[a+6]=(s[a+6]>>>r)|(s[a+7]<<q); s[a+7]=s[a+7]>>>r
+          break
+        }
+        case 286: { // PUSH_SHR by whole limbs
+          var a=sp-8,d=T[ip+1]
+          var j=a
+          for(;j+d<sp;j++) s[j]=s[j+d]
+          for(;j<sp;j++) s[j]=0
+          break
+        }
         case 283: { // DUP1_PUSH_EQ_PUSH_JUMPI
-          const a=sp-8
+          var a=sp-8
           if(s[a]===T[ip+1]&&(s[a+1]|s[a+2]|s[a+3]|s[a+4]|s[a+5]|s[a+6]|s[a+7])===0) {
             pc=T[ip+2]
             if(pc<0) return fail(f)
@@ -1061,7 +1098,7 @@ function run1(f,ip) {
           f.pc=T[ip+1]
           f.sp=sp>>>3
           f.gas=gas
-          const st=slow(f,T[ip])
+          var st=slow(f,T[ip])
           if(st!==0) return st
           sp=f.sp<<3
           gas=f.gas
@@ -1071,7 +1108,19 @@ function run1(f,ip) {
       }
       ip+=4
     }
-    ip=E[pc]
+    // Enter the block at pc if it is compiled. A computed target must also
+    // carry a JUMPDEST proof. Proving can replace the map, so the first use
+    // of a target goes back through run().
+    var j=(Math.imul(pc,-1640531535)>>>12)&mask,k=0
+    while((k=E[j*3])!==pc+1&&k!==0) j=(j+1)&mask
+    if(dynamic) {
+      dynamic=false
+      if(k===0||E[j*3+2]!==1) {
+        if(!jumpOk(plan,pc)) return fail(f)
+        k=0
+      }
+    }
+    ip=k===0?0:E[j*3+1]
     if(ip<=0) {
       f.pc=pc
       f.sp=sp>>>3

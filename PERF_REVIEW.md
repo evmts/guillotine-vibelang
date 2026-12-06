@@ -53,24 +53,46 @@ Bun was faster than Node on short workloads and 2.6x slower on the three long co
 - The generator. JSC spills generator locals to the heap across `yield`. Removing the generator alone brought Bun from 7,696 ms to 914 ms, ahead of Node at 1,152 ms.
 - Overflow-checked limb arithmetic. `BUN_JSC_printEachOSRExit=1` showed JSC compiling `(x + y + c) | 0` on typed-array loads as an overflow-checked `ArithAdd`. JSC drops the check only when an operand of each `+` is itself a bitwise result and the sum feeds `| 0` directly. One failed check exits the whole dispatch loop to the baseline tier for the rest of that frame. After the rewrite this alone held Bun `fibonacci` at 750–1,500 us for its first 17 runs; writing each step as `((x|0) + (y|0) | 0) + c | 0` brought the first sample to 93 us.
 
+### 7. Two limits that only showed up after the rewrite
+
+- **JavaScriptCore never sends a function above 20,000 bytes of bytecode to FTL.** The Tier 1 loop reached 21,124 bytes when three shift handlers were added, and `fibonacci` on Bun went from 90 us to 170 us with no other change. `BUN_JSC_reportCompileTimes=1` showed only DFG compilations of `run1`. Declaring its bindings as function-scoped `var` removed the TDZ checks JSC emits at each use of a `let` or `const` inside the `switch`, brought it to 19,001 bytes, and FTL compiled it again.
+- **Typed arrays sized by the code are slow to allocate.** A cold plan allocated an `Int32Array` and a `Uint8Array` of the code length: 63 us on Bun for a 23 KB contract whose transaction runs about 100 instructions. Cold `fiat_token` took 65 us against 1.3 us warm. The plan now keeps block entries, visit counts and jump proofs in one open-addressed map that starts at 768 bytes. Cold `fiat_token` takes 2.9 us.
+
 ## What changed
 
 | Area | Before | After |
 |---|---|---|
 | Frames | Two generators and six closures per call | One pooled `Frame` per depth, an explicit driver loop, hot state in locals |
 | Tier 1 | Four loads, an `if` chain and a `switch` per instruction | One dense `switch` over an `Int32Array` schedule, block header charged once, `JUMPDEST` emits nothing |
+| Plans | Holey arrays, then arrays sized by the code | One open-addressed block map, schedule and constant pool grown on demand |
 | Words | `Uint32Array`, sums in doubles, `Infinity` sentinels | `Int32Array`, int32-only add, subtract and compare, saturating offsets |
 | Memory | Byte loops | `DataView` 32-bit big-endian loads and stores |
 | Storage | BigInt keys, values and undo entries | Flat int32 slot table, lazy pre-state load, nine-int undo records, flush of changed slots only |
 | Accounts | `Map<bigint>` lookup through a fresh BigInt per `CALL` | Open-addressed index over the five address limbs |
-| Keccak | Voltaire, about 5 us per hash | Generated 32-bit lane-split permutation, digest written straight into stack limbs |
+| Keccak | Voltaire, about 5 us per hash | Generated 32-bit lane-split permutation, digest written straight into stack limbs, about 1.8 us |
+| Division | Knuth D in base 2^16 for every wide operand | A one-limb divisor folds 16-bit digits through a double remainder |
+| Fusions | 26, behind an `if` chain | 28 fused handlers in the `switch`, adding the selector dispatch `DUP1 PUSH EQ PUSH JUMPI`, loop-free constant shifts and a carry-free `DUP ADD MLOAD` |
 | Warm-up | None | `src/train.js`: a fixed synthetic corpus run before timing |
+
+## Result
+
+Geometric mean of 45 workloads on Bun, the default runtime, against the Zig reference in the same run:
+
+```
+                 8e6aee29     now       change
+warm             1.258 ms    0.162 ms    7.8x
+cold             1.557 ms    0.200 ms    7.8x
+warm vs Zig      0.024x      0.203x
+cold vs Zig      0.023x      0.200x
+```
+
+With JIT training disabled the suite runs at 0.030x (warm) and 0.039x (cold) of Zig, 1.2x–1.7x better than `8e6aee29`. The 2-warmup, 3-sample protocol measures warm-up more than it measures the interpreter, so most of the gain on short workloads comes from compiling the interpreter before the timer starts. Long workloads gain from the interpreter itself: `onchain_lm_v2` on Bun went from 7,696 ms to about 1,170 ms.
 
 ## Decisions and what was not done
 
 - **TOS in registers was not adopted for Tier 1.** In a JavaScript `switch` interpreter, eight extra loop-carried int32 locals compete with `gas`, `sp`, `ip` and the array bases for about a dozen registers, and every slow call has to spill and reload them. Fusions remove the same loads at lower risk.
-- **A Tier 2 `new Function` JIT was not built.** Generated functions start in the engines' interpreters and need thousands of runs before TurboFan or FTL compile them. With 8 executions per process only `burntpix`, `snailtracer` and `onchain_lm_v2` run long enough to benefit, which is 3 of 45 workloads and about 7% of the geometric mean for a 3x gain on those three. It stays the next step for those workloads specifically.
-- **Precompile cryptography is unchanged.** `ECRECOVER`, `P256VERIFY`, BN254 pairing and KZG run Voltaire's pure-TypeScript BigInt code and are now the slowest group, 14x–30x behind Zig.
-- **JIT training is workload-independent and disclosed.** It runs for 300 ms of process start-up, outside the timed region. `GUILLOTINE_TRAIN_MS=0` disables it. `BENCHMARKS.md` reports both.
+- **A Tier 2 `new Function` JIT was not built.** Generated functions start in the engines' interpreters and need thousands of runs before TurboFan or FTL compile them. With 8 executions per process only `burntpix`, `snailtracer` and `onchain_lm_v2` run long enough to benefit, which is 3 of 45 workloads and about 7% of the geometric mean for a 3x gain on those three. Those three are still 3.5x–6.3x behind Zig, and block-local register allocation in generated code is the way to close that.
+- **Precompile cryptography is unchanged.** `ECRECOVER`, `P256VERIFY`, BN254 pairing, BLS12-381 and KZG run Voltaire's pure-TypeScript BigInt code and are now the slowest group, 15x–35x behind Zig.
+- **JIT training is workload-independent and disclosed.** It runs during process start-up, outside the timed region. `GUILLOTINE_TRAIN_MS=0` disables it. `scripts/jit_exits.sh` lists every JavaScriptCore exit and V8 deopt a workload still triggers after training.
 
-See `BENCHMARKS.md` for the measurements after the change.
+See `BENCHMARKS.md` for the measurements.

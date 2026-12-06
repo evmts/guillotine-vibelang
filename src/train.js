@@ -57,16 +57,19 @@ const WIDE='0x9e3779b97f4a7c15f39cc0605cedc8341082276bf3a27251f86c6a11d0c18e95'
 // borrow chains: the two ADD operands, then the SUB subtrahend and minuend.
 const CARRY=['0x'+'80000000'.repeat(7)+'80000001','0x'+'ffffffff'.repeat(8),
   '0x'+'ffffffff'.repeat(7)+'00000001','0x'+'7fffffff'.repeat(7)+'00000000']
+// Computed jumps to many distinct targets: each first use takes the proof
+// path and the block map grows.
+const HOPS=Array.from({length:160},(_,i)=>'@h'+i+' 0 ADD JUMP :h'+i).join(' ')
 // Enough distinct wide constants to grow a plan's constant pool.
 const CONSTANTS=Array.from({length:40},(_,i)=>'0x'+(BigInt(WIDE)-BigInt(i)).toString(16)+' POP').join(' ')
 // Full-width addresses, so account indexing sees heap BigInts as real
 // transactions do.
-const [A,B,C,D,E,F,G,R,H,I,J,K]=Array.from({length:12},(_,i)=>BigInt(WIDE)>>96n^BigInt(i+1)<<150n)
+const [A,B,C,D,E,F,G,R,H,I,J,K,L]=Array.from({length:13},(_,i)=>BigInt(WIDE)>>96n^BigInt(i+1)<<150n)
 const programs=[
   // Arithmetic, comparisons, shifts and every branch fusion. Stack: acc i.
   [A,asm(`${WIDE} 48
     :loop DUP1 ISZERO @end JUMPI SWAP1
-    DUP2 ADD DUP1 MUL ${WIDE} ADD DUP1 7 SHR XOR DUP1 13 SHL XOR DUP1 3 ADD POP DUP1 9 SUB POP
+    DUP2 ADD DUP1 MUL ${WIDE} ADD DUP1 7 SHR XOR DUP1 13 SHL XOR DUP1 224 SHR POP DUP1 96 SHR POP DUP1 64 SHL POP DUP1 255 SHR POP DUP1 40 SHL POP DUP1 3 ADD POP DUP1 9 SUB POP
     DUP1 0xff AND POP DUP1 0xffffffffffffffffffffffffffffffffffffffff AND POP
     DUP1 1000003 SWAP1 DIV POP DUP1 1000003 SWAP1 MOD POP DUP1 0xde0b6b3a7640000 SWAP1 DIV POP
     DUP1 DUP3 3 ADD SWAP1 SDIV POP DUP1 DUP3 7 ADD SWAP1 SMOD POP DUP2 DUP2 DIV POP
@@ -147,10 +150,11 @@ const programs=[
   // Callees with a Solidity prologue ending in STOP and in the end of code.
   [H,asm('0x80 0x40 MSTORE CALLVALUE ISZERO @ok JUMPI 0 0 REVERT :ok 0x40 MLOAD POP STOP')],
   [I,asm('0x80 0x40 MSTORE 4 CALLDATASIZE LT @short JUMPI 0 CALLDATALOAD 224 SHR POP :short')],
-  // A constant pool that grows, then memory that outgrows a pooled buffer.
-  [J,asm(`${CONSTANTS} 1 70000 MSTORE 70000 MLOAD 0 MSTORE 32 0 RETURN`)],
+  // A constant pool that grows, then memory beyond the size a frame keeps.
+  [J,asm(`${CONSTANTS} 1 1100000 MSTORE 1100000 MLOAD 0 MSTORE 32 0 RETURN`)],
   // First-touch memory growth through the constant-offset fusions.
   [K,asm('0x40 MLOAD POP 1 0x80 MSTORE 0x100 MLOAD 0x120 MSTORE STOP')],
+  [L,asm(HOPS+' STOP')],
   // Unbounded self-recursion ends in an out-of-gas unwind through many frames.
   [R,asm(`0 SLOAD 1 ADD 0 SSTORE 0 0 0 0 0 ADDRESS GAS CALL 0 MSTORE 32 0 RETURN`)],
 ]
@@ -248,6 +252,9 @@ function precompiles() {
   precompile(6,pair,1000000,14)
 }
 
+// A slow host must not get less training, so the time budget is a floor
+// beside a fixed number of rounds.
+const MIN_ROUNDS=16
 let trained=false
 export function train(ms) {
   if(trained||!(ms>0)) return
@@ -261,9 +268,10 @@ export function train(ms) {
     round('adaptive',undefined)
     round('0',undefined)
     round('1',undefined)
+    round('1',undefined)
     kernels(rounds)
     if(rounds%4===3) resetFrames()
     rounds++
-  } while(performance.now()<end)
+  } while(rounds<MIN_ROUNDS||performance.now()<end)
   if(process.env.GUILLOTINE_TRAIN_LOG) console.error('guillotine-vibelang: trained '+rounds+' rounds')
 }
