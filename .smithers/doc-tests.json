@@ -1,0 +1,16 @@
+{
+  "README.md": [
+    "test/api.test.js",
+    "test/arithmetic.test.js",
+    "test/bench.test.js",
+    "test/branch-boundaries.test.js",
+    "test/carry.test.js",
+    "test/keccak.test.js",
+    "test/pre.test.js",
+    "test/slots.test.js",
+    "test/train.test.js",
+    "test/transaction.test.js",
+    "test/trie.test.js",
+    "test/vm.test.js"
+  ]
+}

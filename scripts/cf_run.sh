@@ -29,7 +29,21 @@ if ! command -v zstd >/dev/null 2>&1; then
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$VIBE_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
+(
+  archive=/tmp/vibelang-toolchain.tzst
+  status=$(curl --retry 2 -sS -o "$archive" -w "%{http_code}" "$VIBE_URL")
+  case "$status" in
+    200) tar --zstd --warning=no-unknown-keyword -xf "$archive" -C / ;;
+    404)
+      echo "Missing toolchain archive. Installing project dependencies in the container." >&2
+      mkdir -p /opt/vibelang/pkg
+      cp /work/package.json /opt/vibelang/pkg/
+      cd /opt/vibelang/pkg
+      bun install --ignore-scripts
+      ;;
+    *) echo "Cannot fetch toolchain archive (HTTP $status)" >&2; exit 1 ;;
+  esac
+) &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
   curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &

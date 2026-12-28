@@ -6,7 +6,7 @@ This project is primarily an experimental cross-language testbed to help improve
 
 ## Verification
 
-Run from the repository root with the fleet's Cloudflare runner and cached toolchain.
+Run from the repository root with the fleet's Cloudflare runner. The toolchain cache is optional.
 
 ```sh
 ./scripts/cf_run.sh 'bun run check && bun run test'
@@ -63,3 +63,15 @@ Both runtimes matched Zig exactly in **90/90 comparisons** across 45 workloads i
 | Zig Guillotine `cbf0abf` | 0.0329 ms | 0.0400 ms |
 
 Bun runs the suite at about one fifth of Zig's speed in both modes. Zig won all 45 warm workloads and 43 of 45 cold workloads. With `GUILLOTINE_TRAIN_MS=0` the same suite runs at 0.03×–0.04× of Zig, because three samples do not warm a JavaScript JIT. See [BENCHMARKS.md](BENCHMARKS.md) for the measurements, the host variance and reproduction commands.
+
+## Checking documented behavior
+
+The [compiled service test](test/api.test.js) runs bytecode that returns 42. A second call with only 20,000 gas fails with `InvalidCall`. The tests run under Node with native add-ons disabled and again under Bun. If the toolchain archive is missing, the wrapper installs dependencies from the project manifest in the container.
+
+Run the selected checks in a Cloudflare Container from the repository root.
+
+```sh
+./scripts/cf_run.sh 'bun run check && bun run test'
+```
+
+Update this page in the same change as a [linked test](.smithers/doc-tests.json). The [Smithers check](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md) on GitHub checks that dependency. Compilation and test execution stay in Cloudflare.
