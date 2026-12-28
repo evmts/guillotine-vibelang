@@ -4,6 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { strict as assert } from 'node:assert'
 
+import { measurement } from './measurement.js'
+
 const samples = Number(process.env.SAMPLES ?? 3)
 const warmup = Number(process.env.WARMUP ?? 2)
 const runtimes = (process.env.RUNTIMES ?? 'node,bun').split(',')
@@ -29,14 +31,7 @@ function run(runtime, path, mode, name) {
     '--min-samples', String(samples), '--max-samples', String(samples),
     '--warmup', String(warmup), '--target-ms', '0'
   ], {env: {...process.env, GUILLOTINE_RUNTIME: runtime}, maxBuffer: 16 << 20}))
-  assert.equal(row.engine, engine)
-  assert.equal(row.status, 'ok')
-  assert.equal(row.mode, mode)
-  assert.equal(row.workload, name)
-  assert.equal(row.sample_count, samples)
-  assert(row.median_ns > 0)
-  if (!zig) assert.equal(row.samples, samples)
-  return row
+  return measurement(row, engine, mode, name, samples)
 }
 
 let passed = 0
