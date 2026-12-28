@@ -2,6 +2,7 @@ import type { Address } from "voltaire-effect/primitives"
 import { World, prepare } from "./world.js"
 import { execute } from "./vm.js"
 import { big } from "./bytes.js"
+import { train } from "./train.js"
 
 export type Rules = { fork: number, tier: "adaptive" | "0" | "1" }
 export service Chain: Rules {
@@ -52,6 +53,8 @@ export effect function call(request: Call) {
 // Low-level entry point for callers providing accounts, block context and
 // transaction-local state. The caller owns fee settlement and state commits.
 export { World, prepare }
+// Optional synchronous JIT warm-up. Only the first positive budget runs.
+export { train }
 export type Message = {
   to: Address.AddressType
   value: bigint

@@ -161,10 +161,11 @@ const programs=[
 const input=new Uint8Array(100)
 for(let i=0;i<input.length;i++) input[i]=i*37+11
 
-export function round(tier,cache) {
+export function round(tier,cache,fusion=true) {
   const results=[]
   for(const [to,,gas=30000000] of programs) {
     const w=new World(14,tier,cache)
+    w.fusion=fusion
     w.origin=BigInt(WIDE)>>97n
     w.price=7n
     w.coinbase=BigInt(WIDE)>>98n
@@ -228,6 +229,12 @@ function kernels(turn) {
 }
 const bytes=new Uint8Array(96).map((_,i)=>i*89+3)
 
+// MODEXP input: three 32-byte lengths, base, exponent, then modulus 251.
+export const modexp=new Uint8Array(192)
+modexp[31]=modexp[63]=modexp[95]=32
+for(let i=0;i<64;i++) modexp[96+i]=i*131+7
+modexp[191]=251
+
 // A signed legacy transaction, so ECRECOVER runs a real recovery.
 const signed=decode('0xf861800a8407270e0094c939c41c022eeeebd8aab38edb098661ef4ad95b808025a02481e29dc70cb83342e4b8e0785d4c4ff462c22b6f162a0879c1005bec693e9aa043075d93f1b9f652ee88091e27aa73f9c7fbbeafe640431c958efcfcd90682d1')
 function precompiles() {
@@ -236,10 +243,6 @@ function precompiles() {
     for(const id of [1,2,3,4]) precompile(id,data.subarray(0,n),1000000,14)
   }
   signer(signed,0,13,1n)
-  const modexp=new Uint8Array(160)
-  modexp[31]=modexp[63]=modexp[95]=32
-  modexp.set(data.subarray(0,64),96)
-  modexp[159]=251
   precompile(5,modexp,1000000,14)
   const point=new Uint8Array(96)
   point[31]=1

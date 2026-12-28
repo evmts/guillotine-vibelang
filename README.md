@@ -41,7 +41,7 @@ Tier 0 executes raw bytecode and checks jump destinations locally. Adaptive exec
 
 Each frame has a reusable 1,024-word stack of eight int32 limbs per word and a growing byte array for memory, read and written through a `DataView`. Add, subtract and compare use int32 operations only. Storage lives in a flat int32 slot table per transaction with an int32 undo journal, and accounts resolve through an index over their address limbs. Keccak-256 is a generated 32-bit lane-split permutation in `src/keccak.js` that writes the digest into stack limbs. BigInt remains at the edges: balances, nonces, block context, the first load and final flush of a storage slot, and the Voltaire precompiles. Calls, logs, returns and memory growth can allocate.
 
-The benchmark CLI trains the JavaScript JITs before timing by running the fixed corpus in `src/train.js`. Library users who want the same start-up behavior can call `train(ms)` from that module. [PERF_REVIEW.md](PERF_REVIEW.md) explains the design and what was measured.
+The benchmark CLI trains the JavaScript JITs before timing by running the fixed corpus in `src/train.js`. Library users who want the same start-up behavior can import `train` from the package root and call `train(ms)`, which blocks until training finishes. [PERF_REVIEW.md](PERF_REVIEW.md) explains the design and what was measured.
 
 ```sh
 NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/workloads/factorial.json --mode warm'
@@ -50,7 +50,7 @@ NEED_BENCH=1 ./scripts/cf_run.sh './guillotine-vibelang-bench --workload /tmp/wo
 NEED_BENCH=1 ./scripts/cf_run.sh 'node scripts/compare.js'
 ```
 
-Both trace flags accept a file path or `-` for stdout. `--trace` runs once and emits pre-op EIP-3155 NDJSON followed by a summary. Gas cost reports the static charge, with zero for fully dynamic costs. `--trace-profile` measures an ordinary execution and independently replays scheduled dispatches and unfused logical opcodes. Trace sites are comments in the timed interpreter. Only the trace CLI loads the instrumented copy.
+Both trace flags accept a file path or `-` for stdout. `--trace` runs once and emits pre-op NDJSON modeled on EIP-3155 followed by a summary. Differences from EIP-3155 include: `gas` and `gasCost` are JSON numbers instead of hex strings, steps omit `returnData`, and the summary omits `stateRoot` and uses `success`, `gas_used` and `output_hex` instead of `pass`, `gasUsed` and `output`. Adapt the output before passing it to a strict EIP-3155 consumer. Gas cost reports the static charge, with zero for fully dynamic costs. `--trace-profile` measures an ordinary execution and independently replays scheduled dispatches and unfused logical opcodes. Trace sites are comments in the timed interpreter. Only the trace CLI loads the instrumented copy.
 
 ## Benchmark results
 

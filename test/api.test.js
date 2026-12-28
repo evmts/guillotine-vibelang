@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as Effect from 'effect/Effect'
-import { call, Chain } from '../dist/index.js'
+import { call, Chain, train } from '../dist/index.js'
 import { big, bytes, decode, EMPTY } from '../src/bytes.js'
 
 test('compiled Vibe service runs the interpreter and reports invalid calls',()=>{
@@ -11,6 +11,11 @@ test('compiled Vibe service runs the interpreter and reports invalid calls',()=>
   assert.equal(result.ok,true)
   assert.equal(big(result.out),42n)
   assert.equal(Effect.runSync(Effect.flip(run(20000)))._tag,'InvalidCall')
+})
+
+test('compiled entry point exposes JIT training',()=>{
+  assert.equal(typeof train,'function')
+  assert.equal(train(0),undefined)
 })
 
 test('state service exposes frame output and journals value transfers',async()=>{

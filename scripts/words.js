@@ -7,7 +7,7 @@ const count = 500000
 const x = 0xc8901248ee7ffe431accbffbbdad8a77558fec860540ee9b574ddc6bc5fa9013n
 const y = 0x92edcdbe41dad0647ec25640a0fc4538d866f1681eed0346e0858be79def7a39n
 function limbs(mixed) {
-  const s = new Uint32Array(1024 * 8)
+  const s = new Int32Array(1024 * 8)
   write(s, 0, x)
   write(s, 8, y)
   const start = performance.now()
@@ -38,12 +38,12 @@ for (const mixed of [false, true]) {
     if (i >= 0) { a.push(u[0]); b.push(v[0]) }
   }
   const median = ns => ns.sort((x, y) => x-y)[4].toFixed(2)
-  console.log(mixed ? 'ADD ADD SHR' : 'ADD ADD', 'median ns/iteration', 'Uint32Array', median(a), 'BigInt[]', median(b))
+  console.log(mixed ? 'ADD ADD SHR' : 'ADD ADD', 'median ns/iteration', 'Int32Array', median(a), 'BigInt[]', median(b))
 }
 
 // Check the multiplication kernel against BigInt, including carries where
 // rounding the double product alone would lose low bits.
-const stack = new Uint32Array(16)
+const stack = new Int32Array(16)
 let left = (1n << 256n) - 1n, right = left
 for (let i = 0; i < 50000; i++) {
   write(stack, 0, left)

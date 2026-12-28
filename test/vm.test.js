@@ -63,7 +63,7 @@ test('lazy JUMPDEST proof agrees with forward decoding across nested PUSH bytes'
   }
 })
 test('limbs match modular arithmetic on signed and unsigned boundaries',()=>{
-  const s=new Uint32Array(16),u=x=>BigInt.asUintN(256,x)
+  const s=new Int32Array(16),u=x=>BigInt.asUintN(256,x)
   let x=1n
   for(let i=0;i<1024;i++) {
     const y=u(x*0x123456789abcdef12345n+0xffffffffn)
